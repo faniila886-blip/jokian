@@ -11,8 +11,10 @@ import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -86,12 +88,6 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         }
 
         val app = application as VeloRunnerApp
-        app.coordinator.setOverlayRunning(true)
-
-        if (!PermissionHelper.canDrawOverlays(this)) {
-            stopSelf()
-            return
-        }
 
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -115,7 +111,8 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
             y = 140
         }
 
-        val composeView = ComposeView(this).apply {
+        val themedContext = ContextThemeWrapper(this, R.style.Theme_MyApplication)
+        val composeView = ComposeView(themedContext).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setViewTreeLifecycleOwner(this@ImGuiOverlayService)
             setViewTreeViewModelStoreOwner(this@ImGuiOverlayService)
@@ -162,10 +159,25 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
             }
         }
 
-        overlayView = composeView
-        windowManager.addView(composeView, windowParams)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        try {
+            windowManager.addView(composeView, windowParams)
+            overlayView = composeView
+            app.coordinator.setOverlayRunning(true)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        } catch (t: Throwable) {
+            app.coordinator.setOverlayRunning(false)
+            app.coordinator.appendLog(
+                "ERR",
+                "Izin overlay belum aktif di sistem Android (${t.javaClass.simpleName}). Aktifkan 'Tampilkan di atas aplikasi lain' untuk VeloRunner."
+            )
+            Toast.makeText(
+                this,
+                "Izin overlay ditolak sistem. Aktifkan 'Tampilkan di atas aplikasi lain' untuk VeloRunner.",
+                Toast.LENGTH_LONG
+            ).show()
+            stopSelf()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

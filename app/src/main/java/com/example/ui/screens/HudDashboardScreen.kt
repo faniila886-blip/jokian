@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -113,12 +114,18 @@ fun HudDashboardScreen(
 
     val postNotifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { viewModel.refreshPermissions() }
+    ) { viewModel.refreshPermissionsWithRetry() }
+
+    val settingsReturnLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshPermissionsWithRetry()
+    }
 
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshPermissions()
+                viewModel.refreshPermissionsWithRetry()
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -280,8 +287,23 @@ fun HudDashboardScreen(
 
                             Button(
                                 onClick = {
-                                    if (permissions.canDrawOverlays) viewModel.toggleOverlayService()
-                                    else context.startActivity(PermissionHelper.buildOverlaySettingsIntent(context))
+                                    if (isOverlayRunning) {
+                                        viewModel.toggleOverlayService()
+                                    } else {
+                                        val grantedNow = viewModel.refreshPermissions(allowOverlayProbe = true)
+                                        if (grantedNow) {
+                                            viewModel.toggleOverlayService(forceAttemptStart = true)
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                "Cari & aktifkan izin overlay untuk VeloRunner, lalu kembali.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            settingsReturnLauncher.launch(
+                                                PermissionHelper.buildOverlaySettingsIntent(context, newTask = false)
+                                            )
+                                        }
+                                    }
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -339,9 +361,40 @@ fun HudDashboardScreen(
                             granted = permissions.canDrawOverlays,
                             testTag = "perm_overlay_btn",
                             onGrantClick = {
-                                context.startActivity(PermissionHelper.buildOverlaySettingsIntent(context))
+                                settingsReturnLauncher.launch(
+                                    PermissionHelper.buildOverlaySettingsIntent(context, newTask = false)
+                                )
                             }
                         )
+                        if (!permissions.canDrawOverlays) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        val ok = viewModel.refreshPermissions(allowOverlayProbe = true)
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "Izin overlay terdeteksi AKTIF!" else "Sistem masih melaporkan izin belum aktif.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("refresh_overlay_perm_btn")
+                                ) {
+                                    Text("Sudah Izinkan? Cek Ulang", fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.toggleOverlayService(forceAttemptStart = true) },
+                                    modifier = Modifier.testTag("force_test_overlay_btn"),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Tes Buka ImGui", fontSize = 11.sp)
+                                }
+                            }
+                        }
                         PermissionRow(
                             title = "Pantau Notifikasi WhatsApp",
                             subtitle = if (isWaConnected) "Terhubung & siap menangkap link forms.gle/"
@@ -349,7 +402,9 @@ fun HudDashboardScreen(
                             granted = permissions.isWaNotificationAccessEnabled,
                             testTag = "perm_wa_listener_btn",
                             onGrantClick = {
-                                context.startActivity(PermissionHelper.buildNotificationListenerSettingsIntent())
+                                settingsReturnLauncher.launch(
+                                    PermissionHelper.buildNotificationListenerSettingsIntent(newTask = false)
+                                )
                             }
                         )
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !permissions.hasPostNotifications) {

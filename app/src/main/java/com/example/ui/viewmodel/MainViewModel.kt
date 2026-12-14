@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import android.app.AppOpsManager
 import android.app.Application
 import android.content.Context
 import android.widget.Toast
@@ -21,6 +22,8 @@ import com.example.engine.ProfileWebViewHelper
 import com.example.engine.ReportExporter
 import com.example.service.ImGuiOverlayService
 import com.example.service.PermissionHelper
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -69,25 +72,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _permissions = MutableStateFlow(PermissionStatus())
     val permissions: StateFlow<PermissionStatus> = _permissions.asStateFlow()
 
+    private var retryRefreshJob: Job? = null
+    private var appOpsManager: AppOpsManager? = null
+    private var opChangedListener: AppOpsManager.OnOpChangedListener? = null
+
     init {
         refreshPermissions()
+        registerOverlayOpWatcher()
     }
 
-    fun refreshPermissions() {
+    private fun registerOverlayOpWatcher() {
+        runCatching {
+            val ctx = getApplication<Application>()
+            val mgr = ctx.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return
+            val listener = AppOpsManager.OnOpChangedListener { _, packageName ->
+                if (packageName == ctx.packageName) {
+                    viewModelScope.launch { refreshPermissions() }
+                }
+            }
+            mgr.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, ctx.packageName, listener)
+            appOpsManager = mgr
+            opChangedListener = listener
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        runCatching {
+            val listener = opChangedListener
+            if (listener != null) {
+                appOpsManager?.stopWatchingMode(listener)
+            }
+        }
+    }
+
+    fun refreshPermissions(allowOverlayProbe: Boolean = false): Boolean {
         val ctx = getApplication<Application>()
+        val overlayGranted = coordinator.isOverlayRunning.value ||
+            PermissionHelper.canDrawOverlays(ctx) ||
+            (allowOverlayProbe && PermissionHelper.probeOverlayWindow(ctx))
         _permissions.value = PermissionStatus(
-            canDrawOverlays = PermissionHelper.canDrawOverlays(ctx),
+            canDrawOverlays = overlayGranted,
             isWaNotificationAccessEnabled = PermissionHelper.isNotificationListenerEnabled(ctx),
             hasPostNotifications = PermissionHelper.hasPostNotificationsPermission(ctx)
         )
+        return overlayGranted
     }
 
-    fun toggleOverlayService() {
+    fun refreshPermissionsWithRetry() {
+        refreshPermissions()
+        retryRefreshJob?.cancel()
+        retryRefreshJob = viewModelScope.launch {
+            delay(250)
+            refreshPermissions()
+            delay(500)
+            refreshPermissions()
+            delay(900)
+            refreshPermissions()
+        }
+    }
+
+    fun toggleOverlayService(forceAttemptStart: Boolean = false) {
         val ctx = getApplication<Application>()
         if (isOverlayRunning.value) {
             ImGuiOverlayService.stop(ctx)
-        } else if (PermissionHelper.canDrawOverlays(ctx)) {
-            ImGuiOverlayService.start(ctx)
+            return
+        }
+        val overlayReady = refreshPermissions(allowOverlayProbe = forceAttemptStart)
+        if (overlayReady || forceAttemptStart) {
+            runCatching {
+                ImGuiOverlayService.start(ctx)
+            }.onFailure { err ->
+                coordinator.appendLog("ERR", "Gagal membuka Popup ImGui: ${err.message ?: err.javaClass.simpleName}")
+                Toast.makeText(ctx, "Gagal membuka Popup ImGui: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
