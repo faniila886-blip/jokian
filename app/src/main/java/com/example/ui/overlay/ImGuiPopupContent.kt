@@ -619,7 +619,7 @@ private fun ImGuiBotTab(
             verticalArrangement = Arrangement.spacedBy(4.dp),
             contentPadding = PaddingValues(bottom = 4.dp)
         ) {
-            items(enabledProfiles, key = { it.id }) { p ->
+            items(enabledProfiles, key = { "hud_bot_profile_${it.id}" }) { p ->
                 val st = profileStates[p.id]
                 val ds = csvDatasets.firstOrNull { it.id == p.selectedCsvDatasetId } ?: globalDataset
                 val rowIdx = if (p.selectedCsvDatasetId > 0L && ds != null) p.selectedCsvRowIndex else settings.currentCsvIndex
@@ -687,7 +687,7 @@ private fun ImGuiAccountsTab(
         return
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        items(profiles, key = { it.id }) { profile ->
+        items(profiles, key = { "hud_acc_profile_${it.id}" }) { profile ->
             var menuOpen by remember { mutableStateOf(false) }
             val assignedDs = csvDatasets.firstOrNull { it.id == profile.selectedCsvDatasetId }
             val csvBadge = assignedDs?.name?.take(12) ?: "Def:${globalDataset?.name?.take(8) ?: "-"}"
@@ -853,7 +853,7 @@ private fun ImGuiCsvTab(
         }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            items(rows, key = { it.id }) { row ->
+            items(rows, key = { "hud_csv_row_${it.datasetId}_${it.id}" }) { row ->
                 val selected = viewingDatasetId == globalDatasetId && row.rowIndex == currentIndex
                 val statusColor = when (row.status) {
                     "SUCCESS" -> NeonEmerald
@@ -964,7 +964,7 @@ private fun ImGuiLogTab(
             reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            items(lines.reversed(), key = { it.id }) { line ->
+            items(lines.reversed(), key = { "hud_log_${it.id}" }) { line ->
                 val color = when (line.level) {
                     "OK" -> NeonEmerald
                     "WA" -> AmberGold

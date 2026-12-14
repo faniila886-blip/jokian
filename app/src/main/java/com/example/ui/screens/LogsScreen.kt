@@ -160,7 +160,7 @@ fun LogsScreen(viewModel: MainViewModel) {
                 if (filteredReports.isEmpty()) {
                     item { EmptyReportsCard("Belum Ada Laporan Respon Server") }
                 } else {
-                    items(filteredReports, key = { it.id }) { report ->
+                    items(filteredReports, key = { "report_${it.id}" }) { report ->
                         ApiReportCard(report = report)
                     }
                 }
@@ -168,7 +168,7 @@ fun LogsScreen(viewModel: MainViewModel) {
                 if (activityLogs.isEmpty()) {
                     item { EmptyReportsCard("Belum Ada Log Aktivitas Bot") }
                 } else {
-                    items(activityLogs, key = { it.id }) { log ->
+                    items(activityLogs, key = { "activity_${it.id}" }) { log ->
                         ActivityLogRowCard(log = log)
                     }
                 }

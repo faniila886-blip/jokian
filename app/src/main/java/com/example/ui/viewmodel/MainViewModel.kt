@@ -221,23 +221,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Multi-CSV (Appends new CSV without deleting existing CSVs)
     fun importCsvText(fileName: String, text: String, onResult: (Int, Long) -> Unit = { _, _ -> }) {
         viewModelScope.launch {
-            val parsed = CsvParser.parse(text)
-            if (parsed.isEmpty()) {
-                coordinator.appendLog("ERR", "CSV '$fileName' kosong atau format kolom tidak valid.")
-                onResult(0, 0L)
-                return@launch
+            val result = runCatching {
+                val parsed = CsvParser.parse(text)
+                if (parsed.isEmpty()) {
+                    coordinator.appendLog("ERR", "CSV '$fileName' kosong atau format kolom tidak valid.")
+                    0 to 0L
+                } else {
+                    val newDatasetId = repository.addCsvDataset(fileName, parsed)
+                    val existingDatasets = repository.getCsvDatasetsOnce()
+                    if (settings.value.activeCsvDatasetId == 0L || existingDatasets.size == 1) {
+                        settingsStore.setActiveCsvDatasetId(newDatasetId)
+                        settingsStore.setCurrentCsvIndex(0)
+                    }
+                    settingsStore.setLastCsvFileName(fileName)
+                    coordinator.appendLog(
+                        "OK",
+                        "CSV ditambahkan ($fileName): ${parsed.size} baris siap (Total CSV tersimpan: ${existingDatasets.size})."
+                    )
+                    val prof = repository.getEnabledProfiles().firstOrNull { it.hasSapisidAuth() }
+                    coordinator.prewarmPhotoForRow(parsed.first(), prof)
+                    parsed.size to newDatasetId
+                }
+            }.getOrElse { err ->
+                coordinator.appendLog("ERR", "Gagal impor CSV '$fileName': ${err.message ?: err.javaClass.simpleName}")
+                0 to 0L
             }
-            val newDatasetId = repository.addCsvDataset(fileName, parsed)
-            val existingDatasets = repository.getCsvDatasetsOnce()
-            if (settings.value.activeCsvDatasetId == 0L || existingDatasets.size == 1) {
-                settingsStore.setActiveCsvDatasetId(newDatasetId)
-                settingsStore.setCurrentCsvIndex(0)
-            }
-            settingsStore.setLastCsvFileName(fileName)
-            coordinator.appendLog("OK", "CSV ditambahkan ($fileName): ${parsed.size} baris siap (Total CSV tersimpan: ${existingDatasets.size}).")
-            val prof = repository.getEnabledProfiles().firstOrNull { it.hasSapisidAuth() }
-            coordinator.prewarmPhotoForRow(parsed.first(), prof)
-            onResult(parsed.size, newDatasetId)
+            onResult(result.first, result.second)
         }
     }
 

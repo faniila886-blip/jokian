@@ -206,7 +206,7 @@ fun ProfilesScreen(
                         }
                     }
                 } else {
-                    items(profiles, key = { it.id }) { profile ->
+                    items(profiles, key = { "profile_${it.id}" }) { profile ->
                         ProfileCard(
                             profile = profile,
                             csvDatasets = csvDatasets,

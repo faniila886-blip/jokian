@@ -248,7 +248,7 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
                     }
                 }
             } else {
-                items(csvDatasets, key = { it.id }) { dataset ->
+                items(csvDatasets, key = { "dataset_${it.id}" }) { dataset ->
                     val dsRows = allCsvRows.filter { it.datasetId == dataset.id }
                     val assignedProfiles = profiles.filter { p ->
                         p.selectedCsvDatasetId == dataset.id ||
@@ -313,7 +313,7 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
                     }
                 }
 
-                items(inspectedRows, key = { it.id }) { row ->
+                items(inspectedRows, key = { "csv_row_${it.datasetId}_${it.id}" }) { row ->
                     val targetProf = profiles.firstOrNull { it.id == rowTargetProfileId }
                     val isActive = if (targetProf == null) {
                         inspectedDataset.id == activeGlobalDatasetId && row.rowIndex == settings.currentCsvIndex
