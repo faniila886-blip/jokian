@@ -1,0 +1,6 @@
+{
+  "name": "VeloRunner",
+  "description": "Multi-profile Android Playwright and Violentmonkey runner with WhatsApp link trigger and floating ImGui-style HUD.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

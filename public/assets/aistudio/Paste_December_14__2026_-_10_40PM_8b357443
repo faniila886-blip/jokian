@@ -1,0 +1,1188 @@
+// ==UserScript==
+// @name         Google Form Auto Upload & Submit (v2.2.0 - Full API Only + 20x Retry + Mode Spam)
+// @namespace    https://richo.github.io/
+// @version      2.2.0-full-api-only
+// @description  Full API 1 lapis saja (tanpa Semi API & UI) + Mode Normal 20x retry + Mode Spam toggle (20x/600ms -> 20x) + Fix staleDraft + Auto cek login Google + Tombol Laporan (2 file) + Kompres 3-5KB
+// @run-at       document-idle
+// @match        https://web.whatsapp.com/*
+// @match        https://docs.google.com/*
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_openInTab
+// @grant        GM_xmlhttpRequest
+// @grant        GM_cookie
+// @grant        GM_download
+// @grant        GM_registerMenuCommand
+// @grant        window.close
+// @grant        unsafeWindow
+// @connect      forms.gle
+// @connect      *.forms.gle
+// @connect      clients6.google.com
+// @connect      docs.google.com
+// @connect      lh3.googleusercontent.com
+// @connect      drive.google.com
+// @connect      *.googleusercontent.com
+// @connect      *.google.com
+// ==/UserScript==
+
+(function () {
+    'use strict';
+    const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    let IS_TOP = false;
+    try {
+        IS_TOP = (window.self === window.top) || (pageWindow.self === pageWindow.top);
+        if (!IS_TOP && window.frameElement === null) { try { if (window.top.location.href === window.location.href) IS_TOP = true; } catch {} }
+    } catch { IS_TOP = false; }
+
+    const IS_WA_WEB = IS_TOP && location.hostname === 'web.whatsapp.com';
+    const IS_DOCS_GOOGLE = IS_TOP && location.hostname === 'docs.google.com';
+    if (!IS_WA_WEB && !IS_DOCS_GOOGLE) return;
+
+    const STORAGE_KEY = 'automa_gform_bot_state_v1';
+    const PREFETCH_CACHE_KEY = 'automa_gform_prefetch_photo_v1';
+    const REPORT_STORAGE_KEY = 'automa_gform_api_reports_v1';
+    const ACTIVITY_LOG_KEY = 'automa_gform_activity_logs_v1';
+    const GOOGLE_AUTH_CACHE_KEY = 'automa_gform_google_auth_v1';
+    const AUTH_CHECK_KEY = 'automa_gform_auth_check_job_v1';
+
+    const CONFIG = {
+        fakeNameBase: 'trukjagoanku',
+        reversePhotos: false,
+        columnKeys: ['FOTO KENDARAAN'],
+        googleAuthCheckUrl: 'https://docs.google.com/forms/u/0/',
+        googleLoginTimeoutMs: 300000,
+        compressPhotoEnabled: true,
+        compressThresholdBytes: 5 * 1024,
+        compressTargetMinBytes: 3 * 1024,
+        compressTargetMaxBytes: 5 * 1024,
+        compressMaxDim: 340,
+        linkWaitTimeoutMs: 21600000,
+        preApiShootDelayMs: 0,
+        getFormMaxAttempts: 5,
+        driveUploadMaxAttempts: 3,
+        apiMaxAttempts: 20,
+        apiRetryDelayMs: 0,
+        spamMaxShots: 20,
+        spamIntervalMs: 300,
+        spamNormalRetryMax: 50
+    };
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    let ttPolicy = null;
+
+    function getTrustedHtml(htmlStr) {
+        const str = String(htmlStr || '');
+        try {
+            const tt = window.trustedTypes || pageWindow.trustedTypes;
+            if (!ttPolicy && tt && typeof tt.createPolicy === 'function') {
+                try { ttPolicy = tt.createPolicy('gformbot-html-parser', { createHTML: (s) => s }); }
+                catch { if (tt.defaultPolicy?.createHTML) ttPolicy = tt.defaultPolicy; }
+            }
+            if (ttPolicy) return ttPolicy.createHTML(str);
+        } catch {}
+        return str;
+    }
+    function safeParseHtmlDoc(htmlStr) {
+        try { return new DOMParser().parseFromString(getTrustedHtml(htmlStr), 'text/html'); }
+        catch { try { return new DOMParser().parseFromString(String(htmlStr || ''), 'text/html'); } catch { return null; } }
+    }
+
+    function getContextTag() { return IS_WA_WEB ? 'WA_WEB' : IS_DOCS_GOOGLE ? 'DOCS_AUTH' : 'OTHER'; }
+    function getActivityLogStore() { const s = GM_getValue(ACTIVITY_LOG_KEY, null); return (s && Array.isArray(s.entries)) ? s : { entries: [], startedAt: new Date().toLocaleString('id-ID', { hour12: false }) }; }
+    function appendActivityLog(text, tag = getContextTag()) {
+        try {
+            const d = new Date(), ts = `${d.toLocaleTimeString('id-ID', { hour12: false })}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+            const store = getActivityLogStore();
+            store.entries.push(`[${ts}] [${tag}] ${text}`);
+            if (store.entries.length > 5000) store.entries = store.entries.slice(-5000);
+            GM_setValue(ACTIVITY_LOG_KEY, store);
+        } catch {}
+    }
+    function clearActivityLogStore() { GM_setValue(ACTIVITY_LOG_KEY, { entries: [], startedAt: new Date().toLocaleString('id-ID', { hour12: false }) }); }
+
+    function getState() {
+        return GM_getValue(STORAGE_KEY, {
+            status: 'idle', rows: [], currentIndex: 0, lastFormUrl: '', lastHrefMatched: '',
+            message: 'Siap. Upload file CSV untuk memulai.', logs: [], uiMinimized: false, spinnerMode: false, spamMode: false
+        });
+    }
+    function setState(patch) { const next = { ...getState(), ...patch }; GM_setValue(STORAGE_KEY, next); if (IS_WA_WEB) renderUI(next); return next; }
+    function addLog(text, extraPatch = {}) {
+        const line = `[${new Date().toLocaleTimeString('id-ID', { hour12: false })}] ${text}`;
+        console.log('[GFormBot]', line); appendActivityLog(text);
+        setState({ ...extraPatch, message: text, logs: [...(getState().logs || []), line].slice(-12) });
+    }
+
+    function simpleHash(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16); }
+    function getReportStore() { const s = GM_getValue(REPORT_STORAGE_KEY, null); return (s && Array.isArray(s.entries) && s.bodies && typeof s.bodies === 'object') ? s : { entries: [], bodies: {} }; }
+    function clearAllReportsAndLogs() { GM_setValue(REPORT_STORAGE_KEY, { entries: [], bodies: {} }); clearActivityLogStore(); if (IS_WA_WEB) renderUI(); }
+    function recordApiReport(info) {
+        try {
+            const st = getState(), rowData = st.rows?.[st.currentIndex] || null, store = getReportStore();
+            const rawBody = String(info.responseText ?? ''), bodyKey = `B_${rawBody.length}_${simpleHash(rawBody)}`;
+            if (!store.bodies[bodyKey]) store.bodies[bodyKey] = rawBody;
+            const kind = info.kind || 'unknown', isSuccess = info.isSuccess !== undefined ? Boolean(info.isSuccess) : (kind === 'success' || kind === 'http_200_ok');
+            store.entries.push({
+                index: store.entries.length + 1, localTime: new Date().toLocaleString('id-ID', { hour12: false }),
+                rowNumber: st.currentIndex + 1, totalRows: st.rows?.length || 0, email: getFieldVal(rowData, 'EMAIL'), nama: getFieldVal(rowData, 'NAMA'), nomor: getFieldVal(rowData, 'NOMOR'),
+                phase: info.phase || 'submit_api', attempt: info.attempt || 1, maxAttempts: info.maxAttempts || CONFIG.apiMaxAttempts,
+                durationMs: info.durationMs ?? null, requestUrl: info.requestUrl || '', finalUrl: info.finalUrl || '', status: info.status ?? 0, statusText: info.statusText || '',
+                outcome: isSuccess ? 'SUKSES' : 'GAGAL', kind, detail: info.detail || '', tok: info.tok, tag: info.tag, sentKeys: Array.isArray(info.sentKeys) ? info.sentKeys : [],
+                responseHeaders: String(info.responseHeaders || ''), bodyKey, bodyLength: rawBody.length
+            });
+            GM_setValue(REPORT_STORAGE_KEY, store); if (IS_WA_WEB) renderUI();
+        } catch (err) { console.error('[GFormBot] recordApiReport err:', err); }
+    }
+    function buildReportFileContent(store) {
+        const okCount = store.entries.filter((e) => e.outcome === 'SUKSES').length;
+        const lines = [
+            '================================================================================',
+            'LAPORAN SEMUA RESPON SERVER (SUKSES & GAGAL) - GOOGLE FORM BOT (FULL API ONLY)',
+            `Waktu Generate : ${new Date().toLocaleString('id-ID', { hour12: false })}`,
+            `Total Respon   : ${store.entries.length} (SUKSES: ${okCount} | GAGAL/NON-SUKSES: ${store.entries.length - okCount})`,
+            '================================================================================\n'
+        ];
+        for (const e of store.entries) {
+            const dur = e.durationMs !== null ? ` | Durasi: ${e.durationMs} ms` : '';
+            lines.push(
+                '--------------------------------------------------------------------------------',
+                `#${e.index} [${e.outcome}] | Baris CSV: ${e.rowNumber}/${e.totalRows} | Waktu: ${e.localTime}${dur}`,
+                `Data CSV     : EMAIL=${e.email} | NAMA=${e.nama} | NOMOR=${e.nomor}`,
+                `Tahap        : ${e.phase} (Percobaan ${e.attempt}/${e.maxAttempts})`,
+                `Request URL  : ${e.requestUrl}`, `Final URL    : ${e.finalUrl}`,
+                `Respon Status: HTTP ${e.status} ${e.statusText}`.trim(), `Klasifikasi  : ${e.kind}`, `Detail       : ${e.detail || '-'}`
+            );
+            if (e.sentKeys?.length) lines.push(`Payload Keys : tok=${e.tok} tag=${e.tag} [${e.sentKeys.join(', ')}]`);
+            lines.push('--- RESPONSE HEADERS ---', e.responseHeaders ? e.responseHeaders.trim() : '(kosong)', `--- RESPONSE BODY LENGKAP (${e.bodyLength} chars, Key: ${e.bodyKey}) ---`);
+            const fb = store.bodies?.[e.bodyKey] ?? '';
+            lines.push(fb !== '' ? fb : '(response body kosong)', `--- AKHIR #${e.index} ---\n`);
+        }
+        return lines.join('\n');
+    }
+    function buildActivityLogFileContent(actStore) {
+        const st = getState();
+        return [
+            '================================================================================',
+            'LOG KEGIATAN DETAIL BOT - GOOGLE FORM BOT v2.2.0 (FULL API ONLY)',
+            `Mulai Sesi     : ${actStore.startedAt || '-'}`,
+            `Waktu Generate : ${new Date().toLocaleString('id-ID', { hour12: false })}`,
+            `Mode Spam      : ${st.spamMode ? ' MODE NGENGKEL AKTIF' : ' MODE NGENGKEL NONAKTIF'}`,
+            `Status Akhir   : ${st.status} (${Math.min(st.currentIndex, st.rows?.length || 0)}/${st.rows?.length || 0} baris)`,
+            `Total Entri Log: ${actStore.entries.length} baris aktivitas`,
+            '================================================================================\n',
+            ...actStore.entries
+        ].join('\n');
+    }
+    function utf8ToBase64(str) {
+        const bytes = new TextEncoder().encode(String(str || '')); let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        return btoa(bin);
+    }
+    function triggerAnchorDownload(content, filename) {
+        const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
+        const a = document.createElement('a'); a.href = url; a.download = filename; a.style.display = 'none';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }
+    function downloadTextFileSmart(content, filename) {
+        if (typeof GM_download !== 'function') { triggerAnchorDownload(content, filename); return Promise.resolve(true); }
+        return new Promise((resolve) => {
+            let settled = false;
+            const done = (ok) => { if (settled) return; settled = true; clearTimeout(guardTimer); resolve(ok); };
+            const fallbackAnchor = () => { try { triggerAnchorDownload(content, filename); } catch {} done(true); };
+            const guardTimer = setTimeout(fallbackAnchor, 4000);
+            const tryBlobDownload = () => {
+                try {
+                    const blobUrl = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
+                    GM_download({
+                        url: blobUrl, name: filename, saveAs: false,
+                        onload: () => { setTimeout(() => URL.revokeObjectURL(blobUrl), 15000); done(true); },
+                        onerror: () => { setTimeout(() => URL.revokeObjectURL(blobUrl), 15000); fallbackAnchor(); },
+                        ontimeout: () => { setTimeout(() => URL.revokeObjectURL(blobUrl), 15000); fallbackAnchor(); }
+                    });
+                } catch { fallbackAnchor(); }
+            };
+            if (String(content).length <= 4 * 1024 * 1024) {
+                try {
+                    GM_download({ url: 'data:text/plain;charset=utf-8;base64,' + utf8ToBase64(content), name: filename, saveAs: false, onload: () => done(true), onerror: tryBlobDownload, ontimeout: tryBlobDownload });
+                    return;
+                } catch {}
+            }
+            tryBlobDownload();
+        });
+    }
+    function downloadBothReportFiles(forceAlertIfEmpty = false) {
+        try {
+            const respStore = getReportStore(), actStore = getActivityLogStore();
+            if (!respStore.entries.length && !actStore.entries.length) {
+                if (forceAlertIfEmpty) alert('Belum ada laporan respon maupun log kegiatan bot yang tercatat.');
+                return false;
+            }
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+            if (respStore.entries.length > 0) downloadTextFileSmart(buildReportFileContent(respStore), `laporan_respon_server_${stamp}.txt`);
+            if (actStore.entries.length > 0) {
+                if (typeof GM_download === 'function') setTimeout(() => downloadTextFileSmart(buildActivityLogFileContent(getActivityLogStore()), `log_kegiatan_bot_${stamp}.txt`), 250);
+                else downloadTextFileSmart(buildActivityLogFileContent(actStore), `log_kegiatan_bot_${stamp}.txt`);
+            }
+            return true;
+        } catch (err) { console.error('[GFormBot] downloadBothReportFiles err:', err); return false; }
+    }
+
+    function parseCSV(text) {
+        const cleanText = String(text || '').replace(/^\uFEFF/, ''), rows = []; let row = [], field = '', inQuotes = false;
+        for (let i = 0; i < cleanText.length; i++) {
+            const ch = cleanText[i], next = cleanText[i + 1];
+            if (inQuotes) { if (ch === '"' && next === '"') { field += '"'; i++; } else if (ch === '"') inQuotes = false; else field += ch; }
+            else if (ch === '"') inQuotes = true;
+            else if (ch === ',') { row.push(field.trim()); field = ''; }
+            else if (ch === '\r' && next === '\n') { row.push(field.trim()); if (row.some((v) => v !== '')) rows.push(row); row = []; field = ''; i++; }
+            else if (ch === '\n' || ch === '\r') { row.push(field.trim()); if (row.some((v) => v !== '')) rows.push(row); row = []; field = ''; }
+            else field += ch;
+        }
+        if (field.length > 0 || row.length > 0) { row.push(field.trim()); if (row.some((v) => v !== '')) rows.push(row); }
+        if (rows.length < 2) return [];
+        const headers = rows[0].map((h) => h.trim());
+        return rows.slice(1).map((r) => { const o = {}; headers.forEach((h, idx) => { o[h] = r[idx] !== undefined ? r[idx] : ''; }); return o; });
+    }
+    function getFieldVal(rowData, key) { if (!rowData) return ''; if (rowData[key] !== undefined) return String(rowData[key]); const up = key.toUpperCase(), found = Object.keys(rowData).find((k) => k.trim().toUpperCase() === up); return found ? String(rowData[found]) : ''; }
+
+    function extractDriveId(raw) { const str = String(raw || '').trim(); if (!str) return null; if (/^[a-zA-Z0-9_-]{15,}$/.test(str)) return str; return (str.match(/\/d\/([a-zA-Z0-9_-]+)/) || str.match(/[?&]id=([a-zA-Z0-9_-]+)/))?.[1] || null; }
+    function buildDirectDriveUrls(rawValue) { const clean = String(rawValue || '').trim(), id = extractDriveId(clean); return id ? [`https://lh3.googleusercontent.com/d/${id}`, `https://drive.google.com/uc?export=download&id=${id}`, `https://drive.google.com/uc?export=view&id=${id}`] : [clean]; }
+    function gmFetchArrayBuffer(url) {
+        return new Promise((resolve) => {
+            if (typeof GM_xmlhttpRequest !== 'function') return resolve(null);
+            GM_xmlhttpRequest({
+                method: 'GET', url, responseType: 'arraybuffer', timeout: 15000,
+                onload: async (res) => {
+                    if (res.status >= 200 && res.status < 300 && res.response) {
+                        const ct = (res.responseHeaders || '').match(/content-type:\s*([^\r\n;]+)/i), mime = ct ? ct[1].trim().toLowerCase() : 'image/jpeg';
+                        if (mime.includes('text/html')) return resolve(null);
+                        let buf = res.response; if (typeof Blob !== 'undefined' && buf instanceof Blob) buf = await buf.arrayBuffer();
+                        if (buf?.byteLength > 0) return resolve({ buffer: buf, mime: mime.startsWith('image/') ? mime : 'image/jpeg' });
+                    }
+                    resolve(null);
+                },
+                onerror: () => resolve(null), ontimeout: () => resolve(null)
+            });
+        });
+    }
+    async function fetchUrlAsBuffer(url) {
+        for (const opts of [undefined, { credentials: 'include' }]) {
+            try { const res = await fetch(url, opts); if (res.ok) { const ct = (res.headers.get('content-type') || '').toLowerCase(); if (!ct.includes('text/html')) { const buf = await res.arrayBuffer(); if (buf.byteLength > 0) return { buffer: buf, mime: ct.startsWith('image/') ? ct.split(';')[0] : 'image/jpeg' }; } } } catch {}
+        }
+        return await gmFetchArrayBuffer(url);
+    }
+    function base64ToArrayBuffer(b64) { const bin = atob(b64), bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); return bytes.buffer; }
+    function arrayBufferToBase64(buffer) { const bytes = new Uint8Array(buffer); let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(bin); }
+    async function compressImageIfNeeded(data) {
+        if (!data?.buffer || !CONFIG.compressPhotoEnabled || data.buffer.byteLength <= CONFIG.compressThresholdBytes) return data;
+        const origBytes = data.buffer.byteLength;
+        return await new Promise((resolve) => {
+            const timer = setTimeout(() => resolve(data), 4000);
+            try {
+                const url = URL.createObjectURL(new Blob([data.buffer], { type: data.mime || 'image/jpeg' })), img = new Image();
+                img.onload = () => {
+                    try {
+                        URL.revokeObjectURL(url);
+                        const natW = img.naturalWidth || img.width || 1, natH = img.naturalHeight || img.height || 1;
+                        const minBytes = CONFIG.compressTargetMinBytes || 3072, maxBytes = CONFIG.compressTargetMaxBytes || 5120;
+                        const cv = document.createElement('canvas'), ctx = cv.getContext('2d');
+                        const encodeAt = (maxDim, quality) => {
+                            let w = natW, h = natH;
+                            if (w > maxDim || h > maxDim) { const s = Math.min(maxDim / w, maxDim / h); w = Math.max(1, Math.round(w * s)); h = Math.max(1, Math.round(h * s)); }
+                            cv.width = w; cv.height = h; ctx.clearRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
+                            const b64 = cv.toDataURL('image/jpeg', quality).split(',')[1], buf = base64ToArrayBuffer(b64);
+                            return { buffer: buf, mime: 'image/jpeg', b64, bytes: buf.byteLength, width: w, height: h, quality };
+                        };
+                        let bestUnderMax = null, smallestOverall = null;
+                        for (const maxDim of [CONFIG.compressMaxDim || 340, 260, 200, 150, 110, 80]) {
+                            let lo = 0.08, hi = 0.85;
+                            for (let iter = 0; iter < 6; iter++) {
+                                const q = Math.round(((lo + hi) / 2) * 100) / 100, cand = encodeAt(maxDim, q);
+                                if (!smallestOverall || cand.bytes < smallestOverall.bytes) smallestOverall = cand;
+                                if (cand.bytes <= maxBytes) { if (!bestUnderMax || cand.bytes > bestUnderMax.bytes) bestUnderMax = cand; lo = q; } else hi = q;
+                                if (cand.bytes >= minBytes && cand.bytes <= maxBytes) break;
+                            }
+                            if (bestUnderMax && (bestUnderMax.bytes >= minBytes || bestUnderMax.quality >= 0.72)) break;
+                        }
+                        const picked = bestUnderMax || smallestOverall; clearTimeout(timer);
+                        if (picked && picked.bytes > 0 && picked.bytes < origBytes) {
+                            appendActivityLog(`Kompres foto sukses: ${(origBytes / 1024).toFixed(1)} KB -> ${(picked.bytes / 1024).toFixed(2)} KB (${picked.width}x${picked.height}, q=${picked.quality})`);
+                            resolve({ buffer: picked.buffer, mime: 'image/jpeg', b64: picked.b64, origBytes, finalBytes: picked.bytes });
+                        } else resolve(data);
+                    } catch { clearTimeout(timer); resolve(data); }
+                };
+                img.onerror = () => { URL.revokeObjectURL(url); clearTimeout(timer); resolve(data); };
+                img.src = url;
+            } catch { clearTimeout(timer); resolve(data); }
+        });
+    }
+    async function downloadRawToBuffer(rawValue) {
+        const clean = String(rawValue || '').trim(), cached = GM_getValue(PREFETCH_CACHE_KEY, null);
+        if (cached?.source === clean && cached.b64) {
+            try { const buf = base64ToArrayBuffer(cached.b64); appendActivityLog(`Foto diambil dari pre-cache (${(buf.byteLength / 1024).toFixed(2)} KB)`); return { buffer: buf, mime: cached.mime || 'image/jpeg', b64: cached.b64, fromCache: true }; } catch {}
+        }
+        appendActivityLog(`Mendownload foto langsung dari sumber: ${clean}`);
+        for (const url of buildDirectDriveUrls(clean)) { const raw = await fetchUrlAsBuffer(url); if (raw?.buffer?.byteLength > 0) return await compressImageIfNeeded(raw); }
+        appendActivityLog(`Gagal mendownload foto dari semua URL sumber: ${clean}`);
+        return null;
+    }
+    let prefetchingSource = '';
+    async function prewarmPhotoCacheForRow(rowData) {
+        if (!IS_WA_WEB || !rowData) return;
+        for (const key of CONFIG.columnKeys) {
+            const src = getFieldVal(rowData, key).trim(); if (!src) continue;
+            const ex = GM_getValue(PREFETCH_CACHE_KEY, null);
+            if ((ex?.source === src && ex.b64) || prefetchingSource === src) continue;
+            prefetchingSource = src; appendActivityLog(`Pre-warm & kompres foto untuk sumber: ${src}`);
+            try {
+                for (const url of buildDirectDriveUrls(src)) {
+                    const raw = await fetchUrlAsBuffer(url);
+                    if (raw?.buffer?.byteLength > 0) {
+                        const fin = await compressImageIfNeeded(raw), b64 = fin.b64 || arrayBufferToBase64(fin.buffer);
+                        if (b64.length <= 1400000) { GM_setValue(PREFETCH_CACHE_KEY, { source: src, mime: fin.mime || 'image/jpeg', b64, cachedAt: Date.now() }); appendActivityLog(`Pre-cache foto tersimpan (${(fin.buffer.byteLength / 1024).toFixed(2)} KB)`); }
+                        break;
+                    }
+                }
+            } catch {} finally { if (prefetchingSource === src) prefetchingSource = ''; }
+        }
+    }
+    function preparePhotoTargets(rowData) {
+        const targets = [];
+        CONFIG.columnKeys.forEach((key, idx) => { const v = getFieldVal(rowData, key).trim(); if (v) targets.push({ key, source: v, originalIndex: idx + 1 }); });
+        if (CONFIG.reversePhotos) targets.reverse();
+        const tag = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        return targets.map((t) => ({ ...t, safeName: `${CONFIG.fakeNameBase}_${tag}_${t.originalIndex}.jpg` }));
+    }
+
+    function getGoogleOuid(rawHtml = '') {
+        try { if (pageWindow?.WIZ_global_data?.['docs-pid']) return String(pageWindow.WIZ_global_data['docs-pid']); } catch {}
+        const m = (rawHtml || document.documentElement?.innerHTML || '').match(/"(?:ouid|docs-pid|S06Grb)"\s*:\s*"(\d+)"/);
+        return m ? m[1] : (GM_getValue(GOOGLE_AUTH_CACHE_KEY, null)?.ouid || '');
+    }
+    function getDocCookie(n) { for (const p of document.cookie.split('; ')) { const i = p.indexOf('='); if (i > 0 && p.slice(0, i) === n) return decodeURIComponent(p.slice(i + 1)); } return ''; }
+    function syncGoogleSapisidCache(cookieMapOverride = null) {
+        if (!IS_DOCS_GOOGLE && !cookieMapOverride) return null;
+        const s0 = cookieMapOverride ? (cookieMapOverride.SAPISID || '') : getDocCookie('SAPISID');
+        const s1 = cookieMapOverride ? (cookieMapOverride['__Secure-1PAPISID'] || '') : getDocCookie('__Secure-1PAPISID');
+        const s3 = cookieMapOverride ? (cookieMapOverride['__Secure-3PAPISID'] || '') : getDocCookie('__Secure-3PAPISID');
+        if (!s0 && !s1 && !s3) return null;
+        const authUser = IS_DOCS_GOOGLE ? ((location.href.match(/\/u\/(\d+)\//) || location.search.match(/[?&]authuser=(\d+)/))?.[1] || '0') : (GM_getValue(GOOGLE_AUTH_CACHE_KEY, null)?.authUser || '0');
+        const ouid = IS_DOCS_GOOGLE ? getGoogleOuid() : (GM_getValue(GOOGLE_AUTH_CACHE_KEY, null)?.ouid || '');
+        const data = { SAPISID: s0, '__Secure-1PAPISID': s1, '__Secure-3PAPISID': s3, authUser, ouid, updatedAt: Date.now() };
+        GM_setValue(GOOGLE_AUTH_CACHE_KEY, data); return data;
+    }
+    async function getGoogleCookiesMap({ skipCache = false } = {}) {
+        const map = {};
+        if (typeof GM_cookie !== 'undefined' && typeof GM_cookie.list === 'function') {
+            for (const filter of [{ url: 'https://docs.google.com/' }, { domain: '.google.com' }]) {
+                const list = await new Promise((resolve) => { try { GM_cookie.list(filter, (c) => resolve(Array.isArray(c) ? c : [])); } catch { resolve([]); } });
+                for (const c of list) if (c?.name && c.value !== undefined && !map[c.name]) map[c.name] = c.value;
+                if (map.SAPISID || map['__Secure-1PAPISID'] || map['__Secure-3PAPISID']) break;
+            }
+        }
+        if (!map.SAPISID && !map['__Secure-1PAPISID'] && !map['__Secure-3PAPISID'] && IS_DOCS_GOOGLE) {
+            for (const n of ['SAPISID', '__Secure-1PAPISID', '__Secure-3PAPISID']) { const v = getDocCookie(n); if (v) map[n] = v; }
+        }
+        if (map.SAPISID || map['__Secure-1PAPISID'] || map['__Secure-3PAPISID']) { if (IS_DOCS_GOOGLE || !skipCache) syncGoogleSapisidCache(map); }
+        else if (!skipCache) { const cached = GM_getValue(GOOGLE_AUTH_CACHE_KEY, null); if (cached) for (const n of ['SAPISID', '__Secure-1PAPISID', '__Secure-3PAPISID']) if (cached[n]) map[n] = cached[n]; }
+        return map;
+    }
+    async function sha1Hex(str) { const buf = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(str)); return Array.from(new Uint8Array(buf), (b) => ('0' + b.toString(16)).slice(-2)).join(''); }
+    async function buildSapisidAuthHeader() {
+        const ck = await getGoogleCookiesMap(), s0 = ck.SAPISID || '', s1 = ck['__Secure-1PAPISID'] || '', s3 = ck['__Secure-3PAPISID'] || '';
+        const ts = Math.floor(Date.now() / 1000), ori = 'https://docs.google.com';
+        const h = await Promise.all([s0 ? sha1Hex(ts + ' ' + s0 + ' ' + ori) : '', s1 ? sha1Hex(ts + ' ' + s1 + ' ' + ori) : '', s3 ? sha1Hex(ts + ' ' + s3 + ' ' + ori) : '']);
+        return [h[0] && `SAPISIDHASH ${ts}_${h[0]}`, h[1] && `SAPISID1PHASH ${ts}_${h[1]}`, h[2] && `SAPISID3PHASH ${ts}_${h[2]}`].filter(Boolean).join(' ');
+    }
+    function findPhotoQuestionEntryId(rootDoc) {
+        if (!rootDoc) return null;
+        const fu = rootDoc.querySelector('input[name="fuIds"]');
+        if (fu && /^\d{4,}$/.test(String(fu.value || '').trim())) return String(fu.value).trim();
+        for (const blk of Array.from(rootDoc.querySelectorAll('div[jsmodel="CP1oW"][data-params], [data-params]'))) {
+            const raw = blk.getAttribute('data-params') || '';
+            if (raw.startsWith('%.@.')) { try { const arr = JSON.parse('[' + raw.slice(4)); if (arr?.[0]?.[3] === 13 && arr?.[0]?.[4]?.[0]?.[0]) return String(arr[0][4][0][0]); } catch {} }
+            if (Array.from(blk.querySelectorAll('[role="button"], button')).some((b) => { const t = `${b.getAttribute('aria-label') || ''} ${b.textContent || ''}`.toLowerCase(); return t.includes('add file') || t.includes('tambahkan file'); })) {
+                const m = raw.match(/\[\[(\d{5,}),/); if (m) return m[1];
+            }
+        }
+        return null;
+    }
+    async function uploadSinglePhotoViaApi(data, safeName, targetFormUrl = '') {
+        const authHeader = await buildSapisidAuthHeader();
+        if (!authHeader) {
+            recordApiReport({ phase: 'drive_upload_api', attempt: 1, maxAttempts: 1, requestUrl: 'clients6.google.com/upload/drive/v2internal/files', status: 0, isSuccess: false, kind: 'missing_cookie', detail: 'Cookie SAPISID kosong', responseText: '' });
+            throw new Error('Cookie SAPISID kosong (belum login Google).');
+        }
+        const b64 = data.b64 || arrayBufferToBase64(data.buffer), mime = data.mime || 'image/jpeg', bnd = 'gf' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+        const meta = JSON.stringify({ title: safeName, mimeType: mime, modifiedDate: new Date().toISOString() });
+        const body = '--' + bnd + '\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n' + meta + '\r\n--' + bnd + '\r\ncontent-transfer-encoding: base64\r\ncontent-length: ' + b64.length + '\r\ncontent-type: ' + mime + '\r\n\r\n' + b64 + '\r\n--' + bnd + '--';
+        const cachedAuth = GM_getValue(GOOGLE_AUTH_CACHE_KEY, null), urlStr = String(targetFormUrl || ''), authUser = (urlStr.match(/\/u\/(\d+)\//) || urlStr.match(/[?&]authuser=(\d+)/))?.[1] || cachedAuth?.authUser || '0';
+        const uploadUrl = 'https://clients6.google.com/upload/drive/v2internal/files?openDrive=false&reason=907&syncType=0&errorRecovery=false&OriginatorHint=MISC_FIRST_PARTY_APP&uploadType=multipart&supportsTeamDrives=true&fields=id,title,mimeType&pinned=false&key=AIzaSyAw-cTyp9Xotzvu3vNDWhDU3E9NConkKxQ';
+        const maxAttempts = CONFIG.driveUploadMaxAttempts || 3;
+        let lastErr = 'API Upload gagal';
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            const t0 = Date.now();
+            const resObj = await new Promise((resolve) => {
+                GM_xmlhttpRequest({
+                    method: 'POST', url: uploadUrl, anonymous: false, timeout: 25000, data: body,
+                    headers: { 'authorization': authHeader, 'origin': 'https://docs.google.com', 'referer': 'https://docs.google.com/', 'content-type': 'multipart/related; boundary="' + bnd + '"', 'x-goog-authuser': authUser, 'x-goog-ext-525001598-jspb': 'W1s5MDcsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsIk1JU0NfRklSU1RfUEFSVFlfQVBQIixudWxsLG51bGwsbnVsbCxbMl1dXQ==', 'x-goog-upload-header-content-length': String(data.buffer.byteLength), 'x-goog-upload-header-content-type': mime, 'x-goog-upload-protocol': 'multipart' },
+                    onload: (res) => resolve({ ok: true, res }),
+                    onerror: () => resolve({ ok: false, kind: 'network', msg: 'API Upload network error' }),
+                    ontimeout: () => resolve({ ok: false, kind: 'timeout', msg: 'API Upload timeout' })
+                });
+            });
+            const dur = Date.now() - t0;
+            if (resObj.ok && resObj.res) {
+                const res = resObj.res;
+                if (res.status === 200 && res.responseText) {
+                    try {
+                        const j = JSON.parse(res.responseText);
+                        if (j?.id) {
+                            recordApiReport({ phase: 'drive_upload_api', attempt, maxAttempts, durationMs: dur, requestUrl: uploadUrl, finalUrl: res.finalUrl || uploadUrl, status: res.status, statusText: res.statusText || 'OK', isSuccess: true, kind: 'success', detail: `Drive ID: ${j.id} | Nama: ${j.title || safeName} | Size: ${(data.buffer.byteLength / 1024).toFixed(2)} KB`, responseHeaders: res.responseHeaders || '', responseText: res.responseText || '' });
+                            return { driveId: j.id, safeName: j.title || safeName, mime: j.mimeType || mime };
+                        }
+                    } catch {}
+                }
+                lastErr = `API Upload HTTP ${res.status}`;
+                recordApiReport({ phase: 'drive_upload_api', attempt, maxAttempts, durationMs: dur, requestUrl: uploadUrl, finalUrl: res.finalUrl || uploadUrl, status: res.status, statusText: res.statusText || '', isSuccess: false, kind: 'drive_upload_error', detail: `Drive ${lastErr}`, responseHeaders: res.responseHeaders || '', responseText: res.responseText || '' });
+                if (res.status !== 0 && res.status !== 408 && res.status !== 429 && res.status < 500) break;
+            } else {
+                lastErr = resObj.msg;
+                recordApiReport({ phase: 'drive_upload_api', attempt, maxAttempts, durationMs: dur, requestUrl: uploadUrl, status: 0, isSuccess: false, kind: resObj.kind, detail: resObj.msg, responseText: '' });
+            }
+            if (attempt < maxAttempts) await sleep(200);
+        }
+        throw new Error(lastErr);
+    }
+    async function uploadAllPhotosDirectApi(prepared, prefetchPromise, photoEntryId, targetFormUrl) {
+        if (!prepared.length) return { ok: true, items: [], photoEntryId: null };
+        if (!photoEntryId) throw new Error('Entry ID foto tidak ditemukan.');
+        const dl = await prefetchPromise, uploaded = [];
+        for (let i = 0; i < prepared.length; i++) {
+            const t = prepared[i], data = dl?.[i] || (await downloadRawToBuffer(t.source));
+            if (!data?.buffer) throw new Error(`Gagal download foto: ${t.source}`);
+            addLog(`⚡ Upload foto API (${(data.buffer.byteLength / 1024).toFixed(2)} KB${data.fromCache ? ' [Cache]' : ''})...`);
+            const up = await uploadSinglePhotoViaApi(data, t.safeName, targetFormUrl);
+            uploaded.push(up); addLog(`✅ Foto terupload API! ID: ${up.driveId.slice(0, 12)}...`);
+        }
+        return { ok: true, items: uploaded, photoEntryId };
+    }
+
+    let docsAuthPolling = false;
+    async function runGoogleAuthCheckInDocsTab() {
+        if (!IS_DOCS_GOOGLE || docsAuthPolling) return;
+        const job = GM_getValue(AUTH_CHECK_KEY, null);
+        if (!job?.active || job.status !== 'checking') return;
+        docsAuthPolling = true; appendActivityLog(`Tab auth terbuka di ${location.href}, mulai cek cookies Google...`);
+        try {
+            const deadline = (job.startedAt || Date.now()) + (job.timeoutMs || CONFIG.googleLoginTimeoutMs);
+            let noticeEl = null;
+            while (Date.now() < deadline) {
+                const latestJob = GM_getValue(AUTH_CHECK_KEY, null);
+                if (!latestJob?.active || latestJob.status !== 'checking') return;
+                const ck = await getGoogleCookiesMap({ skipCache: true });
+                if (ck.SAPISID || ck['__Secure-1PAPISID'] || ck['__Secure-3PAPISID']) {
+                    syncGoogleSapisidCache(ck);
+                    appendActivityLog(`Cookies Google ditemukan (${Object.keys(ck).filter((k) => ck[k]).join(', ')}), menyimpan cache & menutup tab...`);
+                    GM_setValue(AUTH_CHECK_KEY, { ...latestJob, active: false, status: 'done', ok: true, completedAt: Date.now() });
+                    if (noticeEl) noticeEl.textContent = '✅ Cookies Google berhasil diambil! Menutup tab...';
+                    try { window.close(); } catch {}
+                    setTimeout(() => { try { window.close(); } catch {} }, 150);
+                    return;
+                }
+                if (!noticeEl && document.body) {
+                    appendActivityLog('Cookies SAPISID belum ditemukan di docs.google.com, menunggu login Google user...');
+                    noticeEl = el('div', 'position:fixed;top:14px;right:14px;z-index:2147483647;background:#111827;color:#fef08a;border:1px solid #f59e0b;border-radius:8px;padding:10px 14px;font-family:system-ui,sans-serif;font-size:12px;box-shadow:0 8px 20px rgba(0,0,0,0.4);', '⏳ GForm Bot: Menunggu login Google untuk mengambil cookies...');
+                    document.body.appendChild(noticeEl);
+                }
+                await sleep(200);
+            }
+        } finally { docsAuthPolling = false; }
+    }
+
+    let authWaitRunning = false, activeAuthTabHandle = null;
+    function closeAuthTabHandle() { try { activeAuthTabHandle?.close?.(); } catch {} activeAuthTabHandle = null; }
+    async function openGoogleAuthTabAndWait(idx, totalRows) {
+        if (authWaitRunning) return { ok: false, reason: 'already_running' };
+        authWaitRunning = true;
+        const startedAt = Date.now(), timeoutMs = CONFIG.googleLoginTimeoutMs;
+        GM_setValue(AUTH_CHECK_KEY, { active: true, status: 'checking', startedAt, timeoutMs });
+        addLog('🔐 Cek login & ambil cookies Google (maks 5 menit)...', { currentIndex: idx, status: 'checking_auth', lastHrefMatched: '', spinnerMode: false, uiMinimized: false });
+
+        let rawTabClosed = false;
+        try {
+            if (typeof GM_openInTab === 'function') {
+                const ret = GM_openInTab(CONFIG.googleAuthCheckUrl, { active: true, insert: true, setParent: true });
+                activeAuthTabHandle = (ret && typeof ret.then === 'function') ? await ret : ret;
+                if (activeAuthTabHandle) { try { activeAuthTabHandle.onclose = () => { rawTabClosed = true; }; } catch {} }
+            } else activeAuthTabHandle = window.open(CONFIG.googleAuthCheckUrl, '_blank');
+        } catch {}
+        if (!activeAuthTabHandle) { try { activeAuthTabHandle = window.open(CONFIG.googleAuthCheckUrl, '_blank'); } catch {} }
+
+        let listenerId = null;
+        try {
+            const result = await new Promise((resolve) => {
+                let settled = false, pollTimer = null, closedGraceAt = null, lastLogSec = -1;
+                const finish = (res) => {
+                    if (settled) return; settled = true;
+                    if (pollTimer) clearInterval(pollTimer);
+                    try { if (listenerId !== null && typeof GM_removeValueChangeListener === 'function') GM_removeValueChangeListener(listenerId); } catch {}
+                    resolve(res);
+                };
+                const checkNow = () => {
+                    if (getState().status !== 'checking_auth') return finish({ ok: false, reason: 'stopped' });
+                    const job = GM_getValue(AUTH_CHECK_KEY, null);
+                    if (job?.status === 'done' && job.ok) return finish({ ok: true });
+                    if (job && !job.active && job.status === 'cancelled') return finish({ ok: false, reason: 'cancelled' });
+                    const elapsed = Date.now() - startedAt;
+                    if (elapsed >= timeoutMs) return finish({ ok: false, reason: 'timeout' });
+                    if (rawTabClosed || Boolean(activeAuthTabHandle?.closed)) {
+                        if (closedGraceAt === null) closedGraceAt = Date.now();
+                        else if (Date.now() - closedGraceAt >= 800) return finish({ ok: false, reason: 'tab_closed' });
+                    }
+                    const secLeft = Math.max(0, Math.ceil((timeoutMs - elapsed) / 1000));
+                    if (elapsed > 3000 && secLeft % 15 === 0 && secLeft !== lastLogSec) {
+                        lastLogSec = secLeft;
+                        setState({ message: `Menunggu login Google... sisa ${Math.floor(secLeft / 60)}m ${String(secLeft % 60).padStart(2, '0')}s` });
+                    }
+                };
+                if (typeof GM_addValueChangeListener === 'function') listenerId = GM_addValueChangeListener(AUTH_CHECK_KEY, () => checkNow());
+                pollTimer = setInterval(checkNow, 200);
+            });
+
+            closeAuthTabHandle(); try { window.focus(); } catch {}
+            if (result.ok) {
+                addLog(`✅ Cookies Google berhasil diambil! Menunggu link forms.gle/ (baris ${idx + 1}/${totalRows})...`, { currentIndex: idx, status: 'waiting_link', lastHrefMatched: '', spinnerMode: true, uiMinimized: false });
+                return result;
+            }
+            GM_setValue(AUTH_CHECK_KEY, { active: false, status: result.reason || 'cancelled' });
+            if (result.reason === 'timeout') addLog('❌ Timeout 5 menit menunggu login Google.', { status: 'error', spinnerMode: false });
+            else if (result.reason === 'tab_closed') addLog('⚠️ Tab login Google ditutup sebelum cookies didapat.', { status: 'idle', spinnerMode: false });
+            return result;
+        } finally { closeAuthTabHandle(); authWaitRunning = false; }
+    }
+
+    function setHeadlessField(headlessCtx, name, val) {
+        if (!headlessCtx || val === undefined || val === null || val === '') return false;
+        const strVal = String(val), idx = headlessCtx.baseFields.findIndex(([k]) => k === name);
+        if (idx >= 0) { if (headlessCtx.baseFields[idx][1] !== strVal) { headlessCtx.baseFields[idx][1] = strVal; return true; } return false; }
+        headlessCtx.baseFields.push([name, strVal]); return true;
+    }
+    function buildFormApiPayload(apiUploadResult, fillState, headlessCtx) {
+        if (!headlessCtx) throw new Error('Headless context kosong.');
+        const formData = new URLSearchParams(); let hasEntryField = false;
+        for (const [k, v] of headlessCtx.baseFields) { formData.append(k, v); if (k.startsWith('entry.') && v !== '') hasEntryField = true; }
+        if (fillState?.textEntryMap) for (const [eid, val] of Object.entries(fillState.textEntryMap)) { formData.set('entry.' + eid, val); if (val !== '') hasEntryField = true; }
+        if (fillState?.emailVal && !formData.get('emailAddress')) formData.set('emailAddress', fillState.emailVal);
+        if (apiUploadResult?.items?.length > 0 && apiUploadResult.photoEntryId) {
+            const pName = 'entry.' + apiUploadResult.photoEntryId, fileArr = apiUploadResult.items.map((it) => [it.driveId, it.safeName, it.mime]);
+            formData.set(pName, JSON.stringify([fileArr])); formData.set('fuIds', String(apiUploadResult.photoEntryId)); hasEntryField = true;
+            const fbzx = formData.get('fbzx') || '', emailAddr = formData.get('emailAddress') || fillState?.emailVal || null, pr = [];
+            for (const [k, v] of formData.entries()) {
+                if (!k.startsWith('entry.') || k.endsWith('_sentinel')) continue;
+                const eid = parseInt(k.slice(6), 10); if (!eid) continue;
+                pr.push(k === pName ? [null, eid, null, 0, [fileArr]] : [null, eid, [v], 0]);
+            }
+            if (fbzx && pr.length > 0) formData.set('partialResponse', JSON.stringify([pr, null, fbzx, null, null, null, emailAddr, 1]));
+        }
+        if (!formData.has('fbzx') || !hasEntryField) throw new Error('Token fbzx/entry.* belum siap.');
+        return { postUrl: headlessCtx.postUrl, body: formData.toString(), sentKeys: Array.from(formData.keys()), hasTok: formData.has('token'), hasTag: formData.has('tag'), token: formData.get('token') || '', fbzx: formData.get('fbzx') || '' };
+    }
+    async function shootDraftAutosaveApi(postUrl, token, fbzx, apiUploadResult = null, fillState = null, ouidOverride = '', refererUrl = 'https://docs.google.com/') {
+        if (!token || !fbzx) return { ok: false, dlut: null };
+        const entries = [];
+        if (fillState?.textEntryMap) for (const [eid, val] of Object.entries(fillState.textEntryMap)) { const numId = parseInt(eid, 10); if (numId) entries.push([null, null, [String(val)], 0, null, null, numId]); }
+        if (apiUploadResult?.items?.length > 0 && apiUploadResult.photoEntryId) {
+            const photoId = parseInt(apiUploadResult.photoEntryId, 10), fileArr = apiUploadResult.items.map((it) => [it.driveId, it.safeName, it.mime]);
+            if (photoId) entries.push([null, null, null, 0, [fileArr], null, photoId]);
+        }
+        if (!entries.length) return { ok: false, dlut: null };
+        const baseDraftUrl = postUrl.replace(/\/formResponse(\?.*)?$/i, '/draftresponse'), ouid = ouidOverride || getGoogleOuid();
+        const draftUrl = `${baseDraftUrl}?token=${encodeURIComponent(token)}${ouid ? `&ouid=${encodeURIComponent(ouid)}` : ''}`;
+        const draftReqTs = Date.now();
+        const body = `draft_response_action_request=${encodeURIComponent(JSON.stringify([1, fillState?.emailVal || '', entries, draftReqTs, [fbzx]]))}`;
+        const t0 = Date.now();
+        return await new Promise((resolve) => {
+            GM_xmlhttpRequest({
+                method: 'POST', url: draftUrl, data: body, anonymous: false, responseType: 'text', timeout: 10000,
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8', 'Origin': 'https://docs.google.com', 'Referer': refererUrl || 'https://docs.google.com/', 'X-Client-Deadline-Ms': '20000', 'X-Same-Domain': '1' },
+                onload: (r) => {
+                    const ok = r.status >= 200 && r.status < 300;
+                    const tsMatch = ok ? String(r.responseText || '').match(/\b(1[6-9]\d{11})\b/) : null;
+                    const serverDlut = ok ? (tsMatch ? tsMatch[1] : String(draftReqTs)) : null;
+                    recordApiReport({ phase: 'draft_autosave_api', attempt: 1, maxAttempts: 1, durationMs: Date.now() - t0, requestUrl: draftUrl, finalUrl: r.finalUrl || draftUrl, status: r.status, statusText: r.statusText || '', isSuccess: ok, kind: ok ? 'success' : 'draft_error', detail: ok ? `Draft autosave synced (dlut=${serverDlut})` : `Draft HTTP ${r.status}`, responseHeaders: r.responseHeaders || '', responseText: r.responseText || '' });
+                    resolve({ ok, dlut: serverDlut });
+                },
+                onerror: () => resolve({ ok: false, dlut: null }), ontimeout: () => resolve({ ok: false, dlut: null })
+            });
+        });
+    }
+    function refreshHeadlessTokensFromHtml(headlessCtx, rawHtml) {
+        if (!headlessCtx || !rawHtml) return false;
+        const doc = safeParseHtmlDoc(rawHtml); let updated = false;
+        if (doc) { for (const n of ['token', 'tag', 'fbzx', 'dlut']) { const v = doc.querySelector(`form input[name="${n}"]`)?.value; if (v && setHeadlessField(headlessCtx, n, v)) updated = true; } }
+        else { for (const n of ['token', 'tag', 'fbzx', 'dlut']) { const m = String(rawHtml).match(new RegExp(`name=["']${n}["']\\s+value=["']([^"']+)["']`, 'i')); if (m?.[1] && setHeadlessField(headlessCtx, n, m[1])) updated = true; } }
+        return updated;
+    }
+    const CLOSED_OR_FULL_REGEX = /no\s+longer\s+accepting\s+responses|tidak\s+lagi\s+menerima\s+(tanggapan|respons|jawaban)|try\s+contacting\s+the\s+owner|coba\s+hubungi\s+pemilik\s+formulir|(pendaftaran|formulir|form)\s+(sudah|telah)?\s*(ditutup|penuh)|(kuota|kapasitas)\s+(sudah|telah)?\s*penuh|registration\s+is\s+(closed|full)|form\s+is\s+(closed|full)/i;
+    function hasFormClosedElement(doc) {
+        if (!doc) return false;
+        const p = ['try contacting the owner', 'coba hubungi pemilik formulir'];
+        if (Array.from(doc.querySelectorAll('.UatU5d')).some((n) => p.some((x) => (n.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase().includes(x)))) return true;
+        if (!doc.querySelector('form#mG61Hd, form[action*="formResponse"]')) {
+            const msg = Array.from(doc.querySelectorAll('.vHW8K, .cBGGJd, .m7w29c, .freebirdFormviewerViewResponseConfirmationMessage')).map((n) => n.textContent || '').join(' ').replace(/\s+/g, ' ').trim();
+            if (msg && CLOSED_OR_FULL_REGEX.test(msg)) return true;
+        }
+        return false;
+    }
+    function hasSuccessConfirmationElement(doc) {
+        if (!doc || doc.querySelector('form#mG61Hd, form[action*="formResponse"]')) return false;
+        const successRegex = /(respons|jawaban)\s+anda\s+telah\s+(dicatat|direkam)|your\s+response\s+has\s+been\s+recorded/i;
+        return Array.from(doc.querySelectorAll('.vHW8K, .freebirdFormviewerViewResponseConfirmationMessage')).some((n) => successRegex.test((n.textContent || '').replace(/\s+/g, ' ').trim()));
+    }
+    function verifyApiResponseDom(rawHtml, status, finalUrl = '') {
+        const htmlStr = String(rawHtml || ''), doc = safeParseHtmlDoc(htmlStr);
+        if (doc) {
+            const hasForm = Boolean(doc.querySelector('form#mG61Hd, form[action*="formResponse"]'));
+            const alerts = Array.from(doc.querySelectorAll('[role="alert"], .SL4Sz, .aGJE1b, .M6tHv')).map((x) => (x.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 3).join(' | ');
+            const lowBody = (doc.body?.textContent || htmlStr).replace(/\s+/g, ' ').trim().toLowerCase();
+            const naip = doc.querySelector('[jsname="NAIPbb"]');
+            const trueFlags = naip ? Array.from(naip.attributes).filter((a) => a.value === 'true').map((a) => a.name.replace('data-', '')) : [];
+            const staleDraft = doc.querySelector('form')?.getAttribute('data-draft-response-stale') === 'true';
+            if (doc.querySelector('.g-recaptcha, iframe[src*="recaptcha"], [data-sitekey], #recaptcha, script[src*="recaptcha/api.js"]')
+                || naip?.getAttribute('data-captcha-required') === 'true'
+                || naip?.getAttribute('data-captcha-challenge-failed') === 'true'
+                || /captcha|recaptcha/i.test(alerts)) {
+                return { kind: 'captcha', detail: `HTTP ${status} ${alerts || 'Captcha / reCAPTCHA terdeteksi'}`.trim() };
+            }
+            const closedText = (doc.querySelector('.UatU5d')?.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            if (closedText.includes('try contacting the owner') || closedText.includes('coba hubungi pemilik formulir')) return { kind: 'closed', detail: closedText };
+            const vhwText = (doc.querySelector('.vHW8K, .freebirdFormviewerViewResponseConfirmationMessage')?.textContent || '').replace(/\s+/g, ' ').trim();
+            if (status === 200 && !hasForm && vhwText && /(respons|jawaban)\s+anda\s+telah\s+(dicatat|direkam)|your\s+response\s+has\s+been\s+recorded/i.test(vhwText)) {
+                return { kind: 'success', matchedText: vhwText };
+            }
+            if (!hasForm && CLOSED_OR_FULL_REGEX.test(`${vhwText} ${lowBody}`)) {
+                const msg = vhwText || (doc.querySelector('.cBGGJd, .m7w29c')?.textContent || '').replace(/\s+/g, ' ').trim() || 'Pendaftaran ditutup atau penuh';
+                return { kind: 'closed', detail: msg.slice(0, 140) };
+            }
+            if (status === 408 || status === 429 || status >= 500 || status === 0
+                || naip?.getAttribute('data-has-retryable-error') === 'true'
+                || naip?.getAttribute('data-too-many-responses') === 'true'
+                || /harap coba lagi|coba lagi|try again|terjadi error saat mengirim jawaban anda|problem submitting your response/i.test(alerts + ' ' + lowBody)) {
+                return { kind: 'overload', detail: `HTTP ${status} ${alerts || (trueFlags.length ? `retryable (${trueFlags.join(',')})` : 'server sibuk/timeout')}`.trim(), staleDraft };
+            }
+            if (status !== 200) return { kind: 'other', detail: `HTTP ${status}`, staleDraft };
+            const redirectNote = finalUrl && finalUrl.includes('accounts.google.com') ? 'Login required; ' : '';
+            return { kind: 'rejected', staleDraft, detail: `${redirectNote}flags=[${trueFlags.join(',')}]${staleDraft ? ' staleDraft=true' : ''} ${alerts}`.trim() || 'Respon tidak berisi teks dicatat/direkam/recorded' };
+        }
+        const hasFormRaw = /<form[^>]+(?:id=["']mG61Hd["']|action=["'][^"']*formResponse)/i.test(htmlStr), staleDraftRaw = /data-draft-response-stale=["']true["']/i.test(htmlStr);
+        if (/data-captcha-required=["']true["']|data-captcha-challenge-failed=["']true["']|class=["'][^"']*g-recaptcha/i.test(htmlStr)) return { kind: 'captcha', detail: `HTTP ${status} Captcha terdeteksi (raw)` };
+        if (/(try contacting the owner|coba hubungi pemilik formulir)/i.test(htmlStr) && /UatU5d/.test(htmlStr)) return { kind: 'closed', detail: 'Formulir ditutup (raw)' };
+        const succM = htmlStr.match(/(?:respons|jawaban)\s+anda\s+telah\s+(?:dicatat|direkam)|your\s+response\s+has\s+been\s+recorded/i);
+        if (status === 200 && !hasFormRaw && succM) return { kind: 'success', matchedText: succM[0] };
+        if (!hasFormRaw && CLOSED_OR_FULL_REGEX.test(htmlStr)) return { kind: 'closed', detail: 'Pendaftaran ditutup/penuh (raw)' };
+        if (status === 408 || status === 429 || status >= 500 || status === 0 || /data-has-retryable-error=["']true["']|data-too-many-responses=["']true["']|terjadi error saat mengirim jawaban anda|problem submitting your response/i.test(htmlStr)) {
+            return { kind: 'overload', detail: `HTTP ${status} retryable-error (raw)`, staleDraft: staleDraftRaw };
+        }
+        if (status !== 200) return { kind: 'other', detail: `HTTP ${status}`, staleDraft: staleDraftRaw };
+        return { kind: 'rejected', staleDraft: staleDraftRaw, detail: `raw-fallback${staleDraftRaw ? ' staleDraft=true' : ''}` };
+    }
+    async function syncStaleDraftForHeadless(headlessCtx, postUrl, token, fbzx, apiUploadResult, fillState, refererUrl) {
+        const freshTok = headlessCtx.baseFields.find(([k]) => k === 'token')?.[1] || token;
+        const freshFbzx = headlessCtx.baseFields.find(([k]) => k === 'fbzx')?.[1] || fbzx;
+        addLog('⚡ Draf basi terdeteksi, sinkronisasi draftresponse API...');
+        const draftRes = await shootDraftAutosaveApi(postUrl, freshTok, freshFbzx, apiUploadResult, fillState, headlessCtx.ouid || '', refererUrl);
+        if (draftRes?.dlut) {
+            setHeadlessField(headlessCtx, 'dlut', draftRes.dlut);
+            setHeadlessField(headlessCtx, 'hud', 'true');
+            appendActivityLog(`Sinkronisasi dlut headless selesai: dlut=${draftRes.dlut}`);
+        }
+    }
+    async function shootNormalRetryLoop(apiUploadResult, fillState, headlessCtx, phaseName, maxTry, refererUrl, staleSyncState, breakOnCaptcha = true) {
+        let lastFailDetail = 'unknown';
+        for (let attempt = 1; attempt <= maxTry; attempt++) {
+            if (getState().status !== 'filling_form') return { handled: true, outcome: 'stopped' };
+            const { postUrl, body, sentKeys, hasTok, hasTag, token, fbzx } = buildFormApiPayload(apiUploadResult, fillState, headlessCtx);
+            addLog(`⚡ Menembak Ke: (${attempt}/${maxTry})...`);
+            const t0 = Date.now();
+            const apiRes = await new Promise((resolve) => {
+                GM_xmlhttpRequest({
+                    method: 'POST', url: postUrl, data: body, anonymous: false, responseType: 'text', timeout: 15000,
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Origin': 'https://docs.google.com', 'Referer': refererUrl },
+                    onload: (r) => resolve({ ok: true, res: r }),
+                    onerror: (e) => resolve({ ok: false, error: 'network', detail: e?.error || 'Network error' }),
+                    ontimeout: () => resolve({ ok: false, error: 'timeout', detail: 'Request timeout 15000ms' })
+                });
+            });
+            const dur = Date.now() - t0;
+            if (apiRes.ok && apiRes.res) {
+                const st = apiRes.res.status, chk = verifyApiResponseDom(apiRes.res.responseText, st, apiRes.res.finalUrl || '');
+                recordApiReport({
+                    phase: phaseName, attempt, maxAttempts: maxTry, durationMs: dur,
+                    requestUrl: postUrl, finalUrl: apiRes.res.finalUrl || postUrl, status: st, statusText: apiRes.res.statusText || '',
+                    isSuccess: chk.kind === 'success', kind: chk.kind, detail: chk.kind === 'success' ? (chk.matchedText || 'Submit API sukses') : chk.detail,
+                    tok: hasTok, tag: hasTag, sentKeys, responseHeaders: apiRes.res.responseHeaders || '', responseText: apiRes.res.responseText || ''
+                });
+                if (chk.kind === 'success') { addLog(`✅ BOOM! Pembantaian Sukses (${dur}ms: "${chk.matchedText}")`); return { handled: true, outcome: 'success' }; }
+                lastFailDetail = `${chk.kind}: ${chk.detail || 'HTTP ' + st}`;
+                if (chk.kind === 'closed') return { handled: true, outcome: 'closed', detail: chk.detail };
+                if (breakOnCaptcha && chk.kind === 'captcha') { addLog('⚠️ Captcha terdeteksi, menghentikan tembakan (Full API Only).'); return { handled: false, detail: lastFailDetail }; }
+                if (refreshHeadlessTokensFromHtml(headlessCtx, apiRes.res.responseText)) appendActivityLog('Token/tag/fbzx headless diperbarui dari HTML balasan.');
+                if (chk.staleDraft && !staleSyncState.done) { staleSyncState.done = true; await syncStaleDraftForHeadless(headlessCtx, postUrl, token, fbzx, apiUploadResult, fillState, refererUrl); }
+                if (attempt < maxTry) {
+                    addLog(`⚠️ API #${attempt} belum sukses (${lastFailDetail}, ${dur}ms), coba #${attempt + 1}/${maxTry}...`);
+                    if (CONFIG.apiRetryDelayMs > 0) await sleep(CONFIG.apiRetryDelayMs);
+                    continue;
+                }
+                addLog(`❌ Full API gagal setelah ${maxTry}x (${lastFailDetail}) tok=${hasTok} tag=${hasTag}.`);
+                return { handled: false, detail: lastFailDetail };
+            } else {
+                recordApiReport({ phase: phaseName, attempt, maxAttempts: maxTry, durationMs: dur, requestUrl: postUrl, finalUrl: postUrl, status: 0, statusText: apiRes.error || 'error', isSuccess: false, kind: apiRes.error || 'network', detail: apiRes.detail || apiRes.error, tok: hasTok, tag: hasTag, sentKeys, responseHeaders: '', responseText: '' });
+                lastFailDetail = apiRes.detail || apiRes.error || 'network';
+                if (attempt < maxTry) {
+                    addLog(`⚠️ Full API #${attempt} ${apiRes.error} (${dur}ms), coba #${attempt + 1}/${maxTry}...`);
+                    if (CONFIG.apiRetryDelayMs > 0) await sleep(CONFIG.apiRetryDelayMs);
+                    continue;
+                }
+            }
+        }
+        return { handled: false, detail: lastFailDetail };
+    }
+    async function shootSpamBurstPhase(apiUploadResult, fillState, headlessCtx, phaseName, refererUrl, staleSyncState) {
+        const spamMax = CONFIG.spamMaxShots || 20, intervalMs = CONFIG.spamIntervalMs || 600;
+        const activeRequests = new Set(), pendingPromises = [];
+        let terminalResult = null, resolveTerminal = null, lastFailDetail = 'unknown';
+        const terminalPromise = new Promise((r) => { resolveTerminal = r; });
+
+        const abortAllActive = () => { for (const req of activeRequests) { try { req?.abort?.(); } catch {} } activeRequests.clear(); };
+        const triggerTerminal = (res) => { if (terminalResult) return; terminalResult = res; abortAllActive(); if (resolveTerminal) { resolveTerminal(res); resolveTerminal = null; } };
+        const sleepInterruptible = (ms) => new Promise((resolve) => {
+            if (terminalResult) return resolve();
+            const timer = setTimeout(() => { clearInterval(stopWatch); resolve(); }, ms);
+            const stopWatch = setInterval(() => {
+                if (terminalResult || getState().status !== 'filling_form') {
+                    clearTimeout(timer); clearInterval(stopWatch);
+                    if (!terminalResult && getState().status !== 'filling_form') triggerTerminal({ handled: true, outcome: 'stopped' });
+                    resolve();
+                }
+            }, 40);
+        });
+
+        const launchSpamShot = (attempt) => {
+            const p = new Promise((resolve) => {
+                if (terminalResult) return resolve();
+                let payload;
+                try { payload = buildFormApiPayload(apiUploadResult, fillState, headlessCtx); }
+                catch (err) { lastFailDetail = err?.message || 'payload_error'; return resolve(); }
+                const { postUrl, body, sentKeys, hasTok, hasTag, token, fbzx } = payload, t0 = Date.now();
+                let xhrHandle = null;
+                addLog(`🔥 [ULTI] Tembakan Ke: #${attempt}/${spamMax} (jeda ${intervalMs}ms)...`);
+                const finishShot = () => { if (xhrHandle) activeRequests.delete(xhrHandle); resolve(); };
+                try {
+                    xhrHandle = GM_xmlhttpRequest({
+                        method: 'POST', url: postUrl, data: body, anonymous: false, responseType: 'text', timeout: 15000,
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Origin': 'https://docs.google.com', 'Referer': refererUrl },
+                        onload: async (r) => {
+                            if (terminalResult) return finishShot();
+                            const dur = Date.now() - t0, st = r.status, chk = verifyApiResponseDom(r.responseText, st, r.finalUrl || '');
+                            recordApiReport({
+                                phase: `${phaseName}_spam`, attempt, maxAttempts: spamMax, durationMs: dur,
+                                requestUrl: postUrl, finalUrl: r.finalUrl || postUrl, status: st, statusText: r.statusText || '',
+                                isSuccess: chk.kind === 'success', kind: chk.kind, detail: chk.kind === 'success' ? (chk.matchedText || 'Spam Submit API sukses') : chk.detail,
+                                tok: hasTok, tag: hasTag, sentKeys, responseHeaders: r.responseHeaders || '', responseText: r.responseText || ''
+                            });
+                            if (chk.kind === 'success') { addLog(`✅ BOOM! Pembantaian Sukses pada tembakan #${attempt} (${dur}ms: "${chk.matchedText}")`); triggerTerminal({ handled: true, outcome: 'success' }); return finishShot(); }
+                            if (chk.kind === 'closed') { addLog(`🛑 [SPAM] Pendaftaran ditutup/penuh pada tembakan #${attempt} (${chk.detail || 'closed'}).`); triggerTerminal({ handled: true, outcome: 'closed', detail: chk.detail || 'Formulir ditutup/penuh' }); return finishShot(); }
+                            lastFailDetail = `${chk.kind}: ${chk.detail || 'HTTP ' + st}`;
+                            appendActivityLog(`[SPAM] #${attempt}/${spamMax} respon ${lastFailDetail} (${dur}ms), lanjut spam...`);
+                            if (refreshHeadlessTokensFromHtml(headlessCtx, r.responseText)) appendActivityLog('Token/tag/fbzx headless diperbarui dari respon spam.');
+                            if (chk.staleDraft && !staleSyncState.done) { staleSyncState.done = true; await syncStaleDraftForHeadless(headlessCtx, postUrl, token, fbzx, apiUploadResult, fillState, refererUrl); }
+                            finishShot();
+                        },
+                        onerror: (e) => {
+                            if (terminalResult) return finishShot();
+                            const dur = Date.now() - t0, detail = e?.error || 'Network error';
+                            recordApiReport({ phase: `${phaseName}_spam`, attempt, maxAttempts: spamMax, durationMs: dur, requestUrl: postUrl, finalUrl: postUrl, status: 0, statusText: 'network', isSuccess: false, kind: 'network', detail, tok: hasTok, tag: hasTag, sentKeys, responseHeaders: '', responseText: '' });
+                            lastFailDetail = detail; appendActivityLog(`[SPAM] #${attempt}/${spamMax} network error (${dur}ms), lanjut spam...`); finishShot();
+                        },
+                        ontimeout: () => {
+                            if (terminalResult) return finishShot();
+                            const dur = Date.now() - t0;
+                            recordApiReport({ phase: `${phaseName}_spam`, attempt, maxAttempts: spamMax, durationMs: dur, requestUrl: postUrl, finalUrl: postUrl, status: 0, statusText: 'timeout', isSuccess: false, kind: 'timeout', detail: 'Request timeout 15000ms', tok: hasTok, tag: hasTag, sentKeys, responseHeaders: '', responseText: '' });
+                            lastFailDetail = 'Request timeout 15000ms'; appendActivityLog(`[SPAM] #${attempt}/${spamMax} timeout (${dur}ms), lanjut spam...`); finishShot();
+                        }
+                    });
+                    if (xhrHandle) activeRequests.add(xhrHandle);
+                } catch (err) { lastFailDetail = err?.message || 'xhr_error'; finishShot(); }
+            });
+            pendingPromises.push(p);
+        };
+
+        for (let attempt = 1; attempt <= spamMax; attempt++) {
+            if (terminalResult) break;
+            if (getState().status !== 'filling_form') { triggerTerminal({ handled: true, outcome: 'stopped' }); break; }
+            launchSpamShot(attempt);
+            if (attempt < spamMax && !terminalResult) await sleepInterruptible(intervalMs);
+        }
+        if (!terminalResult && pendingPromises.length > 0) {
+            addLog(`⏳ [SPAM] ${spamMax}x tembakan dilepas, menunggu sisa respon server...`);
+            await Promise.race([Promise.all(pendingPromises), terminalPromise]);
+        }
+        return terminalResult || { handled: false, detail: lastFailDetail };
+    }
+    async function shootFullApiDirect(apiUploadResult, fillState, headlessCtx, phaseName = 'headless_submit_api') {
+        const isSpamMode = Boolean(getState().spamMode);
+        if (CONFIG.preApiShootDelayMs > 0) {
+            addLog(`⏳ Persiapan WAR GEDEN selesai (${isSpamMode ? 'SPAM' : `Normal ${CONFIG.apiMaxAttempts}x`}), jeda ${CONFIG.preApiShootDelayMs}ms...`);
+            await sleep(CONFIG.preApiShootDelayMs);
+            if (getState().status !== 'filling_form') return { handled: true, outcome: 'stopped' };
+        }
+        const refererUrl = headlessCtx?.formUrl || window.location.href, staleSyncState = { done: false };
+        if (isSpamMode) {
+            const spamRes = await shootSpamBurstPhase(apiUploadResult, fillState, headlessCtx, phaseName, refererUrl, staleSyncState);
+            if (spamRes?.handled) return spamRes;
+            if (getState().status !== 'filling_form') return { handled: true, outcome: 'stopped' };
+            const retryMax = CONFIG.spamNormalRetryMax || 20;
+            addLog(`⚠️ [SPAM] 20x tembakan penuh masih ${spamRes?.detail || '408/error'}, lanjut retry normal hingga ${retryMax}x...`);
+            return await shootNormalRetryLoop(apiUploadResult, fillState, headlessCtx, `${phaseName}_spam_retry`, retryMax, refererUrl, staleSyncState, false);
+        }
+        return await shootNormalRetryLoop(apiUploadResult, fillState, headlessCtx, phaseName, CONFIG.apiMaxAttempts || 20, refererUrl, staleSyncState, true);
+    }
+
+    function extractFbPublicLoadData(html) {
+        const idx = html.indexOf('FB_PUBLIC_LOAD_DATA_'); if (idx === -1) return null;
+        const eqIdx = html.indexOf('=', idx + 20); if (eqIdx === -1) return null;
+        const start = html.indexOf('[', eqIdx); if (start === -1) return null;
+        let depth = 0, inStr = false, esc = false;
+        for (let i = start; i < html.length; i++) {
+            const ch = html[i];
+            if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; }
+            else { if (ch === '"') inStr = true; else if (ch === '[') depth++; else if (ch === ']') { depth--; if (depth === 0) { try { return JSON.parse(html.slice(start, i + 1)); } catch { return null; } } } }
+        }
+        return null;
+    }
+    function extractEntryIdsFromDocAndFbData(doc, rawHtml) {
+        const items = [], fbData = extractFbPublicLoadData(rawHtml);
+        if (Array.isArray(fbData?.[1]?.[1])) {
+            for (const q of fbData[1][1]) {
+                const title = String(q?.[1] || '').replace(/\s+/g, ' ').trim(), qType = q?.[3], eid = q?.[4]?.[0]?.[0] ? String(q[4][0][0]) : null;
+                if (eid && qType !== 6 && qType !== 8 && qType !== 11) items.push({ title, qType, eid });
+            }
+        }
+        if (!items.length && doc) {
+            for (const blk of Array.from(doc.querySelectorAll('[data-params]'))) {
+                const raw = blk.getAttribute('data-params') || ''; if (!raw.startsWith('%.@.')) continue;
+                try { const arr = JSON.parse('[' + raw.slice(4)), title = String(arr?.[0]?.[1] || '').replace(/\s+/g, ' ').trim(), qType = arr?.[0]?.[3], eid = arr?.[0]?.[4]?.[0]?.[0] ? String(arr[0][4][0][0]) : null; if (eid) items.push({ title, qType, eid }); } catch {}
+            }
+        }
+        const findBy = (pred) => items.find(pred) || null;
+        const emailQ = findBy((x) => x.qType !== 13 && x.title.toUpperCase() === 'EMAIL') || findBy((x) => x.qType !== 13 && x.title.toUpperCase().includes('EMAIL'));
+        const namaQ = findBy((x) => x.qType !== 13 && x !== emailQ && x.title.toUpperCase() === 'NAMA') || findBy((x) => x.qType !== 13 && x !== emailQ && x.title.toUpperCase().includes('NAMA'));
+        const nomorQ = findBy((x) => x.qType !== 13 && x !== emailQ && x !== namaQ && x.title.toUpperCase().includes('NO KENDARAAN'));
+        const photoQ = findBy((x) => x.qType === 13);
+        return { emailEntryId: emailQ?.eid || null, namaEntryId: namaQ?.eid || null, nomorEntryId: nomorQ?.eid || null, photoEntryId: photoQ?.eid || (doc ? findPhotoQuestionEntryId(doc) : null) };
+    }
+    async function gmGetTextFollowUrl(url, maxAttempts = CONFIG.getFormMaxAttempts || 5) {
+        let lastErr = 'GET Form gagal';
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            if (getState().status !== 'filling_form') throw new Error('Dihentikan oleh user.');
+            const t0 = Date.now();
+            const r = await new Promise((resolve) => {
+                GM_xmlhttpRequest({
+                    method: 'GET', url, anonymous: false, responseType: 'text', timeout: 15000,
+                    headers: { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
+                    onload: (res) => resolve({ ok: true, res }),
+                    onerror: () => resolve({ ok: false, kind: 'network', msg: 'GET Form network error' }),
+                    ontimeout: () => resolve({ ok: false, kind: 'timeout', msg: 'GET Form timeout' })
+                });
+            });
+            const dur = Date.now() - t0;
+            if (r.ok && r.res) {
+                const res = r.res;
+                if (res.status >= 200 && res.status < 400 && res.responseText) {
+                    return { finalUrl: res.finalUrl || url, html: res.responseText, status: res.status, statusText: res.statusText || '', responseHeaders: res.responseHeaders || '', durationMs: dur };
+                }
+                lastErr = `GET Form HTTP ${res.status}`;
+                recordApiReport({ phase: 'headless_get_form', attempt, maxAttempts, durationMs: dur, requestUrl: url, finalUrl: res.finalUrl || url, status: res.status, statusText: res.statusText || '', isSuccess: false, kind: 'http_error', detail: lastErr, responseHeaders: res.responseHeaders || '', responseText: res.responseText || '' });
+                if (res.status !== 0 && res.status !== 408 && res.status !== 429 && res.status < 500) break;
+            } else {
+                lastErr = r.msg;
+                recordApiReport({ phase: 'headless_get_form', attempt, maxAttempts, durationMs: dur, requestUrl: url, status: 0, isSuccess: false, kind: r.kind, detail: r.msg, responseText: '' });
+            }
+            if (attempt < maxAttempts) { addLog(`⚠️ GET Form gagal (${lastErr}), coba lagi (${attempt + 1}/${maxAttempts})...`); await sleep(250); }
+        }
+        throw new Error(lastErr);
+    }
+    async function fetchAndParseFormHeadless(initialUrl, rowData) {
+        let res = await gmGetTextFollowUrl(initialUrl);
+        if (!String(res.finalUrl || '').includes('/forms/') && /docs\.google\.com\/forms\/[^\s"'<>]+/i.test(res.html)) {
+            const m = res.html.match(/https:\/\/docs\.google\.com\/forms\/[^\s"'<>\\]+/i);
+            if (m?.[0]) res = await gmGetTextFollowUrl(m[0].replace(/&amp;/g, '&'));
+        }
+        const finalUrl = res.finalUrl || initialUrl, doc = safeParseHtmlDoc(res.html || '');
+        if (!doc) throw new Error('Gagal parse HTML form (TrustedTypes).');
+        if (hasFormClosedElement(doc)) { recordApiReport({ phase: 'headless_get_form', attempt: 1, maxAttempts: 1, durationMs: res.durationMs, requestUrl: initialUrl, finalUrl, status: res.status, statusText: res.statusText, isSuccess: false, kind: 'closed', detail: 'Formulir ditutup/penuh', responseHeaders: res.responseHeaders, responseText: res.html }); return { state: 'closed', finalUrl }; }
+        if (hasSuccessConfirmationElement(doc)) { recordApiReport({ phase: 'headless_get_form', attempt: 1, maxAttempts: 1, durationMs: res.durationMs, requestUrl: initialUrl, finalUrl, status: res.status, statusText: res.statusText, isSuccess: true, kind: 'already_success', detail: 'Halaman sudah sukses', responseHeaders: res.responseHeaders, responseText: res.html }); return { state: 'already_success', finalUrl }; }
+        const formEl = doc.querySelector('form#mG61Hd, form[action*="formResponse"], form');
+        if (!formEl) { recordApiReport({ phase: 'headless_get_form', attempt: 1, maxAttempts: 1, durationMs: res.durationMs, requestUrl: initialUrl, finalUrl, status: res.status, statusText: res.statusText, isSuccess: false, kind: 'no_form', detail: 'Form HTML tidak ditemukan (login/captcha)', responseHeaders: res.responseHeaders, responseText: res.html }); throw new Error('Form HTML tidak ditemukan (mungkin butuh login/halaman tidak valid).'); }
+        const baseFields = [];
+        formEl.querySelectorAll('input, textarea, select').forEach((el) => {
+            if (['button', 'submit', 'file', 'image', 'reset'].includes(el.type) || !el.name) return;
+            if (el.type === 'radio' || el.type === 'checkbox') { if (el.checked) baseFields.push([el.name, el.value]); }
+            else if (el.value !== undefined && el.value !== null) baseFields.push([el.name, el.value]);
+        });
+        if (!baseFields.some(([k]) => k === 'fbzx')) { recordApiReport({ phase: 'headless_get_form', attempt: 1, maxAttempts: 1, durationMs: res.durationMs, requestUrl: initialUrl, finalUrl, status: res.status, statusText: res.statusText, isSuccess: false, kind: 'missing_fbzx', detail: 'Token fbzx tidak ada di HTML', responseHeaders: res.responseHeaders, responseText: res.html }); throw new Error('Token fbzx tidak ditemukan di HTML form.'); }
+        const rawAction = formEl.getAttribute('action'), formUrlObj = new URL(finalUrl);
+        const postUrl = rawAction ? new URL(rawAction, formUrlObj.origin).href : `${formUrlObj.origin}${formUrlObj.pathname.replace('/viewform', '/formResponse')}`;
+        const ids = extractEntryIdsFromDocAndFbData(doc, res.html);
+        if (!ids.namaEntryId || !ids.nomorEntryId) { recordApiReport({ phase: 'headless_get_form', attempt: 1, maxAttempts: 1, durationMs: res.durationMs, requestUrl: initialUrl, finalUrl, status: res.status, statusText: res.statusText, isSuccess: false, kind: 'missing_entry_ids', detail: 'Entry ID NAMA/NO KENDARAAN tidak ditemukan', responseHeaders: res.responseHeaders, responseText: res.html }); throw new Error('Entry ID NAMA / NO KENDARAAN tidak ditemukan di HTML form.'); }
+
+        const ouid = getGoogleOuid(res.html);
+        recordApiReport({
+            phase: 'headless_get_form', attempt: 1, maxAttempts: 1, durationMs: res.durationMs, requestUrl: initialUrl, finalUrl, status: res.status, statusText: res.statusText || 'OK',
+            isSuccess: true, kind: 'success', detail: `Form parsed OK | emailEid=${ids.emailEntryId || 'emailAddress'} namaEid=${ids.namaEntryId} nomorEid=${ids.nomorEntryId} photoEid=${ids.photoEntryId || '-'}`,
+            tok: baseFields.some(([k]) => k === 'token'), tag: baseFields.some(([k]) => k === 'tag'), responseHeaders: res.responseHeaders, responseText: res.html
+        });
+        appendActivityLog(`Form HTML ter-parse (${res.durationMs}ms): title="${(doc.title || '').trim()}" postUrl=${postUrl} | nama=${ids.namaEntryId} nomor=${ids.nomorEntryId} foto=${ids.photoEntryId || '-'}`);
+
+        const emailVal = getFieldVal(rowData, 'EMAIL').trim(), namaVal = getFieldVal(rowData, 'NAMA'), nomorVal = getFieldVal(rowData, 'NOMOR'), textEntryMap = {};
+        if (ids.emailEntryId) textEntryMap[ids.emailEntryId] = emailVal;
+        textEntryMap[ids.namaEntryId] = namaVal; textEntryMap[ids.nomorEntryId] = nomorVal;
+        const fillState = { done: true, textEntryMap, textEntryNames: new Set(Object.keys(textEntryMap).map((id) => 'entry.' + id)), textVals: new Set([emailVal, namaVal.trim(), nomorVal.trim()].filter(Boolean)), emailVal };
+        return { state: 'ready', finalUrl, headlessCtx: { formUrl: finalUrl, postUrl, baseFields, ouid }, fillState, photoEntryId: ids.photoEntryId };
+    }
+
+    function markMissionSuccess(reason = 'Respons Anda telah dicatat!') {
+        const state = getState();
+        if (state.status === 'filling_form') {
+            const nextIdx = state.currentIndex + 1;
+            if (nextIdx >= state.rows.length) { GM_setValue(PREFETCH_CACHE_KEY, null); addLog(`MISI SUKSES! ${reason} (Total ${state.rows.length} data terkirim)`, { currentIndex: nextIdx, status: 'done' }); }
+            else addLog(`MISI SUKSES baris ${state.currentIndex + 1}! Menunggu link berikutnya...`, { currentIndex: nextIdx, status: 'waiting_link' });
+        } else addLog(`MISI SUKSES! ${reason}`);
+        renderUI();
+    }
+    function markMissionFailed(reason = 'Gagal mengirim.') { addLog(`MISI GAGAL: ${reason}`, { status: 'error' }); renderUI(); }
+
+    async function processHeadlessGoogleForm(formUrl) {
+        const state = getState(); if (state.status !== 'filling_form' || state.currentIndex >= state.rows.length) return;
+        const rowData = state.rows[state.currentIndex], prepared = preparePhotoTargets(rowData);
+        const prefetchPromise = prepared.length ? Promise.all(prepared.map((t) => downloadRawToBuffer(t.source))) : Promise.resolve([]);
+        let resolvedFormUrl = formUrl;
+        try {
+            addLog(`🌐  Mengambil struktur form baris ${state.currentIndex + 1}/${state.rows.length}...`);
+            const parsed = await fetchAndParseFormHeadless(formUrl, rowData);
+            if (getState().status !== 'filling_form') return;
+            if (parsed.finalUrl) resolvedFormUrl = parsed.finalUrl;
+            if (parsed.state === 'closed') { markMissionFailed('Formulir ditutup/penuh.'); return; }
+            if (parsed.state === 'already_success') { markMissionSuccess(); return; }
+            let apiRes = { ok: true, items: [], photoEntryId: null };
+            if (prepared.length > 0) apiRes = await uploadAllPhotosDirectApi(prepared, prefetchPromise, parsed.photoEntryId, resolvedFormUrl);
+            if (getState().status !== 'filling_form') return;
+            const submitRes = await shootFullApiDirect(apiRes, parsed.fillState, parsed.headlessCtx, 'full_api_submit');
+            if (submitRes?.handled) {
+                if (submitRes.outcome === 'success') markMissionSuccess('Jimat Berhasil dikirim!');
+                else if (submitRes.outcome === 'closed') markMissionFailed(submitRes.detail ? `Formulir ditutup/penuh (${submitRes.detail}).` : 'Formulir ditutup/penuh.');
+                return;
+            }
+            markMissionFailed(`Full API baris ${state.currentIndex + 1} gagal (${submitRes?.detail || 'ditolak'})`);
+        } catch (err) {
+            if (getState().status !== 'filling_form') return;
+            markMissionFailed(`Full API baris ${state.currentIndex + 1}: ${err?.message || err}`);
+        }
+    }
+
+    const FORMS_GLE_REGEX = /(?:https?:\/\/)?forms\.gle\/[A-Za-z0-9_-]+/gi;
+    function extractAllFormsGleFromNode(node) {
+        const res = []; if (!node) return res;
+        if (node.nodeType === 1) {
+            if (node.id === PANEL_ID || node.id === SPINNER_ID || node.closest?.(`#${PANEL_ID}, #${SPINNER_ID}`)) return res;
+            if (node.tagName === 'A' && node.href?.includes('forms.gle/')) res.push({ url: node.href, el: node, inMain: Boolean(node.closest?.('#main')) });
+            for (const a of (node.querySelectorAll?.('a[href*="forms.gle/"]') || [])) if (a.href && !a.closest?.(`#${PANEL_ID}, #${SPINNER_ID}`)) res.push({ url: a.href, el: a, inMain: Boolean(a.closest?.('#main')) });
+        } else if (node.nodeType === 3 && node.parentElement?.closest?.(`#${PANEL_ID}, #${SPINNER_ID}`)) return res;
+        if (res.length === 0) {
+            const txt = node.textContent || '';
+            if (txt.includes('forms.gle/')) { const m = txt.match(FORMS_GLE_REGEX); if (m?.length) { const ctx = node.nodeType === 1 ? node : node.parentElement, pa = ctx?.closest?.('a') || null, inM = Boolean(ctx?.closest?.('#main')); for (const raw of m) res.push({ url: raw.startsWith('http') ? raw : `https://${raw}`, el: pa, inMain: inM }); } }
+        }
+        return res;
+    }
+    let linkWatcherActive = false;
+    async function startLinkWatcherLoop() {
+        if (!IS_WA_WEB || linkWatcherActive) return;
+        linkWatcherActive = true; let observer = null, shouldContinueWatching = false;
+        try {
+            const st0 = getState();
+            if (st0.status !== 'waiting_link') return;
+            if (st0.currentIndex >= st0.rows.length) { addLog('Semua baris CSV selesai!', { status: 'done', spinnerMode: false }); return; }
+            prewarmPhotoCacheForRow(st0.rows[st0.currentIndex]);
+            appendActivityLog(`Menunggu link forms.gle/ untuk baris ${st0.currentIndex + 1}/${st0.rows.length}...`);
+            let matched = null, src = 'existing-dom';
+            const chatScope = document.querySelector('#main') || document;
+            const links = Array.from(chatScope.querySelectorAll('a[href*="forms.gle/"]')).filter((a) => !a.closest?.(`#${PANEL_ID}, #${SPINNER_ID}`));
+            if (links.length > 0 && links[links.length - 1]?.href && links[links.length - 1].href !== st0.lastHrefMatched) matched = { url: links[links.length - 1].href, el: links[links.length - 1] };
+            if (!matched) {
+                matched = await new Promise((resolve) => {
+                    let settled = false, t1 = null, t2 = null;
+                    const done = (f, s) => { if (settled) return; settled = true; src = s; observer?.disconnect(); clearTimeout(t1); clearInterval(t2); resolve(f); };
+                    observer = new MutationObserver((ms) => {
+                        const st = getState(); if (st.status !== 'waiting_link') return done(null, 'stopped');
+                        const batch = [];
+                        for (const m of ms) {
+                            if (m.type === 'characterData' || m.type === 'attributes') for (const x of extractAllFormsGleFromNode(m.target)) batch.push({ ...x, src: m.type === 'characterData' ? 'instant-text' : 'instant-attr' });
+                            else if (m.addedNodes?.length) for (const n of m.addedNodes) for (const x of extractAllFormsGleFromNode(n)) batch.push({ ...x, src: 'instant-dom' });
+                        }
+                        if (batch.length > 0) { const mainOnly = batch.filter((c) => c.inMain), pool = mainOnly.length > 0 ? mainOnly : batch, newest = pool[pool.length - 1]; if (newest && newest.url !== st.lastHrefMatched) return done({ url: newest.url, el: newest.el }, newest.src); }
+                    });
+                    observer.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href'] });
+                    t1 = setTimeout(() => done(null, 'timeout'), CONFIG.linkWaitTimeoutMs);
+                    t2 = setInterval(() => { if (getState().status !== 'waiting_link') done(null, 'stopped'); }, 200);
+                });
+            }
+            if (!matched?.url) return;
+            const latest = getState(); if (latest.status !== 'waiting_link') return;
+            appendActivityLog(`Link terdeteksi [${src}]: ${matched.url} (baris ${latest.currentIndex + 1}/${latest.rows.length})`);
+            addLog(`Link terbaru [${src}] (${latest.currentIndex + 1}/${latest.rows.length}), proses Ngengkel...`, { status: 'filling_form', lastFormUrl: matched.url, lastHrefMatched: matched.url });
+            await processHeadlessGoogleForm(matched.url);
+            if (getState().status === 'waiting_link') shouldContinueWatching = true;
+        } catch (err) { addLog(`Watcher Error: ${err?.message || err}`, { status: 'error', spinnerMode: false }); }
+        finally {
+            observer?.disconnect(); linkWatcherActive = false;
+            if (shouldContinueWatching) setTimeout(() => { if (getState().status === 'waiting_link') startLinkWatcherLoop(); }, 20);
+        }
+    }
+
+    const PANEL_ID = 'tm-automa-gform-panel', SPINNER_ID = 'tm-automa-gform-spinner', uiRefs = {};
+    function el(t, css, txt) { const n = document.createElement(t); if (css) n.style.cssText = css; if (txt !== undefined) n.textContent = txt; return n; }
+    function svgEl(t, attrs = {}) { const n = document.createElementNS('http://www.w3.org/2000/svg', t); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v)); return n; }
+    function createSpinnerWidget() {
+        const btn = el('button', 'position:fixed;bottom:76px;right:18px;z-index:2147483647;width:50px;height:50px;padding:0;overflow:visible;border-radius:9999px;border:1px solid rgba(96,165,250,0.5);background:rgba(17,24,39,0.88);backdrop-filter:blur(8px);box-shadow:0 6px 20px rgba(37,99,235,0.35);display:none;align-items:center;justify-content:center;cursor:pointer;outline:none;transition:transform 0.18s ease,background 0.25s ease;');
+        btn.id = SPINNER_ID; btn.type = 'button';
+        const loadL = el('div', 'position:relative;width:36px;height:36px;display:flex;align-items:center;justify-content:center;pointer-events:none;'), oSvg = svgEl('svg', { width: 36, height: 36, viewBox: '0 0 36 36' });
+        oSvg.style.cssText = 'position:absolute;inset:0;';
+        oSvg.append(svgEl('circle', { cx: 18, cy: 18, r: 14, fill: 'none', stroke: 'rgba(148,163,184,0.16)', 'stroke-width': 3 }), svgEl('circle', { cx: 18, cy: 18, r: 14, fill: 'none', stroke: '#38bdf8', 'stroke-width': 3, 'stroke-linecap': 'round', 'stroke-dasharray': '54 36' }));
+        loadL.append(oSvg, el('div', 'width:8px;height:8px;border-radius:9999px;background:#34d399;box-shadow:0 0 8px #34d399;'));
+        try { oSvg.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: 1000, iterations: Infinity, easing: 'linear' }); } catch {}
+        btn.append(loadL);
+        btn.addEventListener('click', () => setState({ spinnerMode: false, uiMinimized: false }));
+        return btn;
+    }
+    function ensureUI() {
+        try {
+            if (!document.body || document.getElementById(PANEL_ID)) return;
+            const panel = el('div', 'display:block;position:fixed;bottom:12px;right:12px;z-index:2147483647;width:320px;max-width:calc(100vw - 24px);box-sizing:border-box;background:#111827;color:#f9fafb;border:1px solid #374151;border-radius:10px;box-shadow:0 10px 25px rgba(0,0,0,0.45);font-family:system-ui,sans-serif;font-size:12px;padding:12px;');
+            panel.id = PANEL_ID;
+            const header = el('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;'), title = el('strong', 'font-size:13px;color:#60a5fa;', 'GForm Bot (Ngengkel v2.2.0)'), minBtn = el('button', 'background:#1f2937;color:#d1d5db;border:none;border-radius:4px;padding:2px 7px;cursor:pointer;', '_');
+            header.append(title, minBtn);
+            const body = el('div'), csvWrap = el('div', 'margin-bottom:8px;'), csvLabel = el('label', 'display:block;color:#9ca3af;margin-bottom:4px;', 'File CSV (EMAIL, NAMA, NOMOR, FOTO KENDARAAN)'), csvInput = el('input', 'width:100%;font-size:11px;color:#e5e7eb;');
+            csvInput.id = 'tm-bot-csv-input'; csvInput.type = 'file'; csvInput.accept = '.csv,.txt'; csvWrap.append(csvLabel, csvInput);
+
+            const spamRow = el('div', 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#1f2937;border:1px solid #374151;padding:6px 8px;border-radius:6px;margin-bottom:8px;');
+            spamRow.title = 'Extra Ciyamik Genggong.';
+            const spamLabelWrap = el('div', 'display:flex;flex-direction:column;line-height:1.25;');
+            const spamSubEl = el('span', 'font-size:10px;color:#9ca3af;', 'Extra Ciyamik Genggong');
+            spamLabelWrap.append(el('span', 'font-weight:600;color:#e5e7eb;font-size:11.5px;', 'Mode Ngengkel'), spamSubEl);
+            const spamRight = el('div', 'display:flex;align-items:center;gap:6px;flex-shrink:0;');
+            const spamBadge = el('span', 'font-size:10px;font-weight:700;color:#9ca3af;', 'OFF');
+            const spamToggleBtn = el('button', 'position:relative;width:38px;height:20px;border-radius:9999px;border:none;cursor:pointer;padding:0;background:#4b5563;transition:background 0.2s ease;outline:none;');
+            spamToggleBtn.type = 'button'; spamToggleBtn.setAttribute('role', 'switch'); spamToggleBtn.setAttribute('aria-checked', 'false');
+            const spamToggleKnob = el('span', 'position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:9999px;background:#ffffff;box-shadow:0 1px 3px rgba(0,0,0,0.45);transition:transform 0.2s ease;pointer-events:none;');
+            spamToggleBtn.appendChild(spamToggleKnob); spamRight.append(spamBadge, spamToggleBtn); spamRow.append(spamLabelWrap, spamRight);
+
+            const infoBox = el('div', 'background:#1f2937;padding:7px;border-radius:6px;margin-bottom:8px;line-height:1.4;word-break:break-word;'), statusLine = el('div'), progressLine = el('div'), msgLine = el('div', 'color:#93c5fd;margin-top:3px;');
+            infoBox.append(statusLine, progressLine, msgLine);
+            const logsBox = el('div', 'background:#030712;color:#a7f3d0;font-family:monospace;font-size:10px;padding:6px;border-radius:6px;margin-bottom:8px;max-height:110px;overflow-y:auto;line-height:1.35;');
+            const btnRow = el('div', 'display:flex;gap:5px;flex-wrap:wrap;');
+            const startBtn = el('button', 'flex:1;background:#2563eb;color:#fff;border:none;border-radius:6px;padding:6px 8px;cursor:pointer;font-weight:600;', 'Mulai Watcher');
+            const clearLogBtn = el('button', 'background:#4b5563;color:#fff;border:none;border-radius:6px;padding:6px 8px;cursor:pointer;font-weight:600;', 'Hapus Log');
+            const reportBtn = el('button', 'background:#059669;color:#fff;border:none;border-radius:6px;padding:6px 9px;cursor:pointer;font-weight:600;', 'Laporan');
+            reportBtn.title = 'Unduh 2 file: Laporan Respon Server & Log Kegiatan Detail';
+            const stopBtn = el('button', 'background:#dc2626;color:#fff;border:none;border-radius:6px;padding:6px 9px;cursor:pointer;font-weight:600;', 'Stop');
+            btnRow.append(startBtn, clearLogBtn, reportBtn, stopBtn); body.append(csvWrap, spamRow, infoBox, logsBox, btnRow); panel.append(header, body);
+            const spinner = createSpinnerWidget(); document.body.append(panel, spinner);
+            Object.assign(uiRefs, { panel, spinner, body, minBtn, spamRow, spamBadge, spamToggleBtn, spamToggleKnob, statusLine, progressLine, msgLine, logsBox, reportBtn });
+
+            spamToggleBtn.addEventListener('click', () => {
+                const nextSpam = !Boolean(getState().spamMode);
+                addLog(nextSpam ? '🔥 Mode Ngengkel: AKTIF Siap Ratakan Lawan' : 'Mode Ngengkel: NONAKTIF Main Alus', { spamMode: nextSpam });
+            });
+            minBtn.addEventListener('click', () => {
+                const s = getState();
+                if (s.status === 'waiting_link' || s.status === 'filling_form') setState({ spinnerMode: true });
+                else setState({ uiMinimized: !s.uiMinimized });
+            });
+            csvInput.addEventListener('change', async (e) => {
+                if (!e.isTrusted) return; const f = e.target.files?.[0]; if (!f) return;
+                const parsed = parseCSV(await f.text());
+                if (!parsed.length) return addLog('CSV kosong / tidak valid.', { status: 'error', spinnerMode: false });
+                GM_setValue(PREFETCH_CACHE_KEY, null); clearAllReportsAndLogs();
+                setState({ rows: parsed, currentIndex: 0, status: 'idle', lastHrefMatched: '', logs: [], spinnerMode: false });
+                addLog(`CSV dimuat (${f.name}): ${parsed.length} baris siap (Ngengkel Only | kompres 3-5KB).`);
+                prewarmPhotoCacheForRow(parsed[0]);
+            });
+            startBtn.addEventListener('click', async () => {
+                const s = getState(); if (!s.rows.length) return alert('Pilih file CSV dulu!');
+                if (s.status === 'checking_auth' || authWaitRunning) return;
+                const idx = s.currentIndex >= s.rows.length ? 0 : s.currentIndex;
+                if (idx === 0) clearAllReportsAndLogs();
+                appendActivityLog(`Tombol Mulai Watcher diklik (baris ${idx + 1}/${s.rows.length}, Mode Spam=${Boolean(s.spamMode)})`);
+                const authRes = await openGoogleAuthTabAndWait(idx, s.rows.length);
+                if (authRes.ok && getState().status === 'waiting_link') startLinkWatcherLoop();
+            });
+            clearLogBtn.addEventListener('click', () => setState({ logs: [], message: 'Log tampilan dibersihkan (log detail file tetap tersimpan).' }));
+            reportBtn.addEventListener('click', () => downloadBothReportFiles(true));
+            stopBtn.addEventListener('click', () => {
+                GM_setValue(AUTH_CHECK_KEY, { active: false, status: 'cancelled' }); closeAuthTabHandle();
+                addLog('Dihentikan oleh user.', { status: 'idle', spinnerMode: false });
+            });
+        } catch (err) { console.error('[GFormBot] ensureUI err:', err); }
+    }
+    function renderUI(stateOverride = null) {
+        try {
+            if (!uiRefs.panel) return;
+            const s = stateOverride || getState(), isSpam = Boolean(s.spamMode);
+            const showSpinner = Boolean(s.spinnerMode) && (s.status === 'waiting_link' || s.status === 'filling_form');
+            if (uiRefs.spinner) uiRefs.spinner.style.display = showSpinner ? 'flex' : 'none';
+            uiRefs.panel.style.display = showSpinner ? 'none' : 'block'; uiRefs.body.style.display = s.uiMinimized ? 'none' : 'block'; uiRefs.minBtn.textContent = s.uiMinimized ? '+' : '_';
+            if (uiRefs.spamToggleBtn) {
+                uiRefs.spamToggleBtn.setAttribute('aria-checked', String(isSpam));
+                uiRefs.spamToggleBtn.style.background = isSpam ? '#f59e0b' : '#4b5563';
+                uiRefs.spamToggleKnob.style.transform = isSpam ? 'translateX(18px)' : 'translateX(0px)';
+                uiRefs.spamBadge.textContent = isSpam ? 'ON' : 'OFF';
+                uiRefs.spamBadge.style.color = isSpam ? '#fbbf24' : '#9ca3af';
+                uiRefs.spamRow.style.borderColor = isSpam ? '#d97706' : '#374151';
+            }
+            uiRefs.statusLine.textContent = `Status: ${s.status}${isSpam ? ' [SPAM ON]' : ' [NORMAL 20x]'}`;
+            uiRefs.progressLine.textContent = `Progress: ${Math.min(s.currentIndex, s.rows.length)}/${s.rows.length} baris`;
+            uiRefs.msgLine.textContent = s.message || '';
+            while (uiRefs.logsBox.firstChild) uiRefs.logsBox.removeChild(uiRefs.logsBox.firstChild);
+            for (const l of s.logs || []) uiRefs.logsBox.appendChild(el('div', '', l));
+            uiRefs.logsBox.scrollTop = uiRefs.logsBox.scrollHeight;
+        } catch (err) { console.error('[GFormBot] renderUI err:', err); }
+    }
+    async function init() {
+        if (IS_DOCS_GOOGLE) {
+            syncGoogleSapisidCache();
+            const authJob = GM_getValue(AUTH_CHECK_KEY, null);
+            if (authJob?.active && authJob.status === 'checking') { runGoogleAuthCheckInDocsTab(); return; }
+            return;
+        }
+        while (!document.body) await sleep(50);
+        if (typeof GM_registerMenuCommand === 'function') {
+            try {
+                GM_registerMenuCommand('Tampilkan Panel GForm Bot', () => { ensureUI(); setState({ spinnerMode: false, uiMinimized: false }); });
+                GM_registerMenuCommand('Download Laporan (2 File)', () => downloadBothReportFiles(true));
+            } catch {}
+        }
+        let st0 = getState();
+        if (st0.status === 'checking_auth' || st0.status === 'filling_form') st0 = setState({ status: 'idle', spinnerMode: false, message: 'Siap. Klik Mulai Watcher.' });
+        ensureUI(); renderUI(st0);
+        setTimeout(() => { if (!document.getElementById(PANEL_ID)) { ensureUI(); renderUI(); } }, 2000);
+        GM_addValueChangeListener(STORAGE_KEY, (_n, _o, nv, remote) => {
+            const s = nv || getState(); renderUI(s);
+            if (remote && s.status === 'waiting_link') startLinkWatcherLoop();
+        });
+        if (getState().status === 'waiting_link') startLinkWatcherLoop();
+    }
+    init();
+})();

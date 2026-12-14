@@ -1,0 +1,360 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.ActivityLogEntity
+import com.example.data.model.ApiReportEntity
+import com.example.ui.theme.AmberGold
+import com.example.ui.theme.CoralRed
+import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.TerminalBorder
+import com.example.ui.viewmodel.MainViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun LogsScreen(viewModel: MainViewModel) {
+    val context = LocalContext.current
+    val reports by viewModel.recentReports.collectAsStateWithLifecycle()
+    val activityLogs by viewModel.recentActivityLogs.collectAsStateWithLifecycle()
+
+    var sectionTab by remember { mutableStateOf("REPORTS") } // REPORTS or ACTIVITY
+    var filterMode by remember { mutableStateOf("ALL") }
+
+    val filteredReports = remember(reports, filterMode) {
+        when (filterMode) {
+            "SUKSES" -> reports.filter { it.outcome == "SUKSES" }
+            "GAGAL" -> reports.filter { it.outcome != "SUKSES" }
+            else -> reports
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Laporan Respon & Log Bot", style = MaterialTheme.typography.titleLarge)
+                        IconButton(
+                            onClick = { viewModel.clearAllReportsAndLogs() },
+                            modifier = Modifier.testTag("clear_logs_btn")
+                        ) {
+                            Icon(Icons.Default.DeleteSweep, contentDescription = "Hapus semua laporan & log")
+                        }
+                    }
+
+                    Button(
+                        onClick = { viewModel.exportTwoReportFiles(context) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("export_two_reports_btn"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NeonEmerald,
+                            contentColor = ObsidianBg
+                        )
+                    ) {
+                        Icon(Icons.Default.Download, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Unduh / Bagikan Laporan (2 File .txt)", fontWeight = FontWeight.Bold)
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = sectionTab == "REPORTS",
+                            onClick = { sectionTab = "REPORTS" },
+                            label = { Text("Laporan API (${reports.size})") }
+                        )
+                        FilterChip(
+                            selected = sectionTab == "ACTIVITY",
+                            onClick = { sectionTab = "ACTIVITY" },
+                            label = { Text("Log Aktivitas (${activityLogs.size})") }
+                        )
+                    }
+
+                    if (sectionTab == "REPORTS") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = filterMode == "ALL",
+                                onClick = { filterMode = "ALL" },
+                                label = { Text("Semua (${reports.size})") }
+                            )
+                            FilterChip(
+                                selected = filterMode == "SUKSES",
+                                onClick = { filterMode = "SUKSES" },
+                                label = { Text("SUKSES (${reports.count { it.outcome == "SUKSES" }})") }
+                            )
+                            FilterChip(
+                                selected = filterMode == "GAGAL",
+                                onClick = { filterMode = "GAGAL" },
+                                label = { Text("GAGAL (${reports.count { it.outcome != "SUKSES" }})") }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (sectionTab == "REPORTS") {
+                if (filteredReports.isEmpty()) {
+                    item { EmptyReportsCard("Belum Ada Laporan Respon Server") }
+                } else {
+                    items(filteredReports, key = { it.id }) { report ->
+                        ApiReportCard(report = report)
+                    }
+                }
+            } else {
+                if (activityLogs.isEmpty()) {
+                    item { EmptyReportsCard("Belum Ada Log Aktivitas Bot") }
+                } else {
+                    items(activityLogs, key = { it.id }) { log ->
+                        ActivityLogRowCard(log = log)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyReportsCard(title: String) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.History,
+                contentDescription = null,
+                tint = ElectricCyan,
+                modifier = Modifier.size(40.dp)
+            )
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "Setiap tembakan API Google Form (termasuk attempt, status code, tok/tag, headers, dan response body) tercatat lengkap untuk diekspor menjadi 2 file laporan.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ApiReportCard(report: ApiReportEntity) {
+    var expanded by remember { mutableStateOf(false) }
+    val timeStr = remember(report.timestamp) {
+        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(report.timestamp))
+    }
+    val isOk = report.outcome == "SUKSES"
+    val statusColor = if (isOk) NeonEmerald else CoralRed
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = statusColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        text = if (report.statusCode > 0) "${report.statusCode}" else report.outcome,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = statusColor,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${report.profileName} • Baris ${report.rowNumber}/${report.totalRows} (${report.nama})",
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "$timeStr • ${report.phase} #${report.attempt}/${report.maxAttempts} • ${report.durationMs ?: 0}ms • ${report.kind}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = "Lihat detail respon",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text(
+                text = report.detail.ifBlank { report.requestUrl },
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp,
+                color = if (isOk) ElectricCyan else AmberGold,
+                maxLines = if (expanded) 4 else 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ObsidianBg, RoundedCornerShape(6.dp))
+                        .border(1.dp, TerminalBorder, RoundedCornerShape(6.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Email: ${report.email} | Nomor: ${report.nomor} | tok:${report.hasTok} tag:${report.hasTag}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = AmberGold
+                    )
+                    if (report.sentKeys.isNotBlank()) {
+                        Text(
+                            text = "Keys: ${report.sentKeys}",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            color = ElectricCyan
+                        )
+                    }
+                    if (report.responseHeaders.isNotBlank()) {
+                        Text(
+                            text = "Headers:\n${report.responseHeaders}",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Body:\n${report.responseBody.ifBlank { "(kosong)" }}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivityLogRowCard(log: ActivityLogEntity) {
+    val timeStr = remember(log.timestamp) {
+        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(log.timestamp))
+    }
+    val tagColor = when (log.tag) {
+        "OK" -> NeonEmerald
+        "ERR" -> CoralRed
+        "WA", "WARN", "RETRY", "BURST", "WAIT" -> AmberGold
+        else -> ElectricCyan
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, TerminalBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "$timeStr [${log.tag}]",
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = tagColor
+            )
+            Text(
+                text = log.message,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}

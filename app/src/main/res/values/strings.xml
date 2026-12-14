@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">VeloRunner</string>
+    <string name="notif_listener_label">VeloRunner WA Link Catcher</string>
+    <string name="overlay_service_channel_name">ImGui Overlay &amp; Task Runner</string>
+    <string name="overlay_service_channel_desc">Keeps the floating ImGui HUD active and executes parallel profile tasks.</string>
+</resources>
