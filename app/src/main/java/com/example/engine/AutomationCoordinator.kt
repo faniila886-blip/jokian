@@ -83,6 +83,9 @@ class AutomationCoordinator(
     private val _isWaListenerConnected = MutableStateFlow(false)
     val isWaListenerConnected: StateFlow<Boolean> = _isWaListenerConnected.asStateFlow()
 
+    private val _isWaAccessibilityConnected = MutableStateFlow(false)
+    val isWaAccessibilityConnected: StateFlow<Boolean> = _isWaAccessibilityConnected.asStateFlow()
+
     private val _isBurstRunning = MutableStateFlow(false)
     val isBurstRunning: StateFlow<Boolean> = _isBurstRunning.asStateFlow()
 
@@ -115,6 +118,14 @@ class AutomationCoordinator(
         appendLog(
             if (connected) "OK" else "WARN",
             if (connected) "WhatsApp Notification Listener aktif." else "WhatsApp Notification Listener terputus."
+        )
+    }
+
+    fun setWaAccessibilityConnected(connected: Boolean) {
+        _isWaAccessibilityConnected.value = connected
+        appendLog(
+            if (connected) "OK" else "WARN",
+            if (connected) "Deteksi Layar Chat WA (Aksesibilitas) aktif." else "Deteksi Layar Chat WA terputus."
         )
     }
 

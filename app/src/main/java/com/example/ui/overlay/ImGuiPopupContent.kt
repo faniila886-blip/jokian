@@ -127,6 +127,7 @@ fun ImGuiFloatingHud(
     val consoleLines by coordinator.consoleLines.collectAsStateWithLifecycle()
     val lastLink by coordinator.lastCaughtLink.collectAsStateWithLifecycle()
     val isWaConnected by coordinator.isWaListenerConnected.collectAsStateWithLifecycle()
+    val isWaAccessibilityConnected by coordinator.isWaAccessibilityConnected.collectAsStateWithLifecycle()
     val isBurstRunning by coordinator.isBurstRunning.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
@@ -338,7 +339,13 @@ fun ImGuiFloatingHud(
                 when (selectedTab) {
                     0 -> ImGuiBotTab(
                         settings = settings,
-                        isWaConnected = isWaConnected,
+                        isWaReady = isWaConnected || isWaAccessibilityConnected,
+                        waStatusLabel = when {
+                            isWaConnected && isWaAccessibilityConnected -> "WA Notif+Layar"
+                            isWaAccessibilityConnected -> "WA Layar Ready"
+                            isWaConnected -> "WA Notif Ready"
+                            else -> "WA Offline"
+                        },
                         isBurstRunning = isBurstRunning,
                         globalDataset = globalDataset,
                         activeRow = activeRow,
@@ -426,7 +433,8 @@ fun ImGuiFloatingHud(
 @Composable
 private fun ImGuiBotTab(
     settings: AppSettings,
-    isWaConnected: Boolean,
+    isWaReady: Boolean,
+    waStatusLabel: String,
     isBurstRunning: Boolean,
     globalDataset: CsvDatasetEntity?,
     activeRow: CsvRowEntity?,
@@ -466,11 +474,11 @@ private fun ImGuiBotTab(
                     color = if (settings.spamMode) AmberGold else TextPrimary
                 )
                 Text(
-                    text = if (settings.spamMode) "${settings.spamMaxShots}x/${settings.spamIntervalMs}ms -> ${settings.spamNormalRetryMax}x retry"
-                    else "Normal ${settings.apiMaxAttempts}x retry • ${if (isWaConnected) "WA Ready" else "WA Offline"}",
+                    text = if (settings.spamMode) "${settings.spamMaxShots}x/${settings.spamIntervalMs}ms -> ${settings.spamNormalRetryMax}x retry • $waStatusLabel"
+                    else "Normal ${settings.apiMaxAttempts}x retry • $waStatusLabel",
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 9.sp,
-                    color = if (isWaConnected) TextSecondary else CoralRed
+                    color = if (isWaReady) TextSecondary else CoralRed
                 )
             }
             Switch(
@@ -958,13 +966,13 @@ private fun ImGuiLogTab(
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 170.dp, max = 270.dp)
                 .background(ObsidianBg, RoundedCornerShape(4.dp))
                 .border(1.dp, TerminalBorder, RoundedCornerShape(4.dp))
                 .padding(6.dp),
-            reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            items(lines.reversed(), key = { "hud_log_${it.id}" }) { line ->
+            items(lines.asReversed(), key = { "hud_log_${it.id}" }) { line ->
                 val color = when (line.level) {
                     "OK" -> NeonEmerald
                     "WA" -> AmberGold

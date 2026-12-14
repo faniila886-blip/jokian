@@ -88,6 +88,21 @@ object PermissionHelper {
         }
     }
 
+    fun isAccessibilityServiceEnabled(context: Context): Boolean {
+        val cn = ComponentName(context, WhatsAppScreenWatcherService::class.java)
+        val fullName = cn.flattenToString()
+        val shortName = cn.flattenToShortString()
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        return enabled.split(":").any {
+            it.equals(fullName, ignoreCase = true) ||
+                it.equals(shortName, ignoreCase = true) ||
+                ComponentName.unflattenFromString(it) == cn
+        }
+    }
+
     fun hasPostNotificationsPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -112,6 +127,11 @@ object PermissionHelper {
 
     fun buildNotificationListenerSettingsIntent(newTask: Boolean = false): Intent {
         val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        return if (newTask) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) else intent
+    }
+
+    fun buildAccessibilitySettingsIntent(newTask: Boolean = false): Intent {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
         return if (newTask) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) else intent
     }
 }

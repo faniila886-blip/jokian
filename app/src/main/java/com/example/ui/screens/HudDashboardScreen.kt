@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,6 +37,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.UnfoldLess
+import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -104,6 +108,7 @@ fun HudDashboardScreen(
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val isOverlayRunning by viewModel.isOverlayRunning.collectAsStateWithLifecycle()
     val isWaConnected by viewModel.isWaListenerConnected.collectAsStateWithLifecycle()
+    val isWaAccessibilityConnected by viewModel.isWaAccessibilityConnected.collectAsStateWithLifecycle()
     val isBurstRunning by viewModel.isBurstRunning.collectAsStateWithLifecycle()
     val profileStates by viewModel.profileStates.collectAsStateWithLifecycle()
     val consoleLines by viewModel.consoleLines.collectAsStateWithLifecycle()
@@ -111,6 +116,8 @@ fun HudDashboardScreen(
 
     var manualFormUrl by remember { mutableStateOf("https://forms.gle/") }
     var showSimulateWaDialog by remember { mutableStateOf(false) }
+    var consoleExpanded by remember { mutableStateOf(false) }
+    val consoleListState = rememberLazyListState()
 
     val postNotifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -327,8 +334,9 @@ fun HudDashboardScreen(
 
             // 2. Permissions Setup Card
             item {
+                val waSourceReady = permissions.isWaNotificationAccessEnabled || permissions.isWaAccessibilityEnabled
                 val allReady = permissions.canDrawOverlays &&
-                    permissions.isWaNotificationAccessEnabled &&
+                    waSourceReady &&
                     permissions.hasPostNotifications
 
                 Card(
@@ -404,6 +412,26 @@ fun HudDashboardScreen(
                             onGrantClick = {
                                 settingsReturnLauncher.launch(
                                     PermissionHelper.buildNotificationListenerSettingsIntent(newTask = false)
+                                )
+                            }
+                        )
+                        PermissionRow(
+                            title = "Pantau Layar Chat WA (Aksesibilitas)",
+                            subtitle = if (isWaAccessibilityConnected || permissions.isWaAccessibilityEnabled) {
+                                "Aktif • menangkap link langsung dari layar chat WA meski notif silent"
+                            } else {
+                                "Deteksi link langsung dari layar chat WA/WA Business saat notifikasi di-silent"
+                            },
+                            granted = permissions.isWaAccessibilityEnabled,
+                            testTag = "perm_wa_accessibility_btn",
+                            onGrantClick = {
+                                Toast.makeText(
+                                    context,
+                                    "Pilih 'Layanan yang didownload' -> aktifkan VeloRunner Deteksi Layar WA.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                settingsReturnLauncher.launch(
+                                    PermissionHelper.buildAccessibilitySettingsIntent(newTask = false)
                                 )
                             }
                         )
@@ -625,8 +653,9 @@ fun HudDashboardScreen(
                 }
             }
 
-            // 5. Embedded Live Console
+            // 5. Embedded Scrollable Live Console
             item {
+                val orderedConsole = remember(consoleLines) { consoleLines.asReversed() }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -641,22 +670,44 @@ fun HudDashboardScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Live Console (${consoleLines.size})", style = MaterialTheme.typography.titleMedium)
-                            IconButton(onClick = { viewModel.clearConsoleDisplayOnly() }) {
-                                Icon(Icons.Default.DeleteSweep, contentDescription = "Bersihkan tampilan log")
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Live Console (${consoleLines.size})", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = "Geser kotak log ke atas/bawah untuk melihat seluruh riwayat",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { consoleExpanded = !consoleExpanded },
+                                    modifier = Modifier.testTag("toggle_console_height_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (consoleExpanded) Icons.Default.UnfoldLess else Icons.Default.UnfoldMore,
+                                        contentDescription = if (consoleExpanded) "Perkecil console" else "Perbesar console",
+                                        tint = ElectricCyan
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.clearConsoleDisplayOnly() },
+                                    modifier = Modifier.testTag("clear_console_btn")
+                                ) {
+                                    Icon(Icons.Default.DeleteSweep, contentDescription = "Bersihkan tampilan log")
+                                }
                             }
                         }
 
-                        Column(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 120.dp, max = 220.dp)
+                                .height(if (consoleExpanded) 420.dp else 250.dp)
                                 .background(ObsidianBg, RoundedCornerShape(8.dp))
                                 .border(1.dp, TerminalBorder, RoundedCornerShape(8.dp))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                .padding(10.dp)
                         ) {
-                            if (consoleLines.isEmpty()) {
+                            if (orderedConsole.isEmpty()) {
                                 Text(
                                     text = "> Siap. Upload CSV, login Google di Profiles, lalu klik Mulai Watcher.",
                                     fontFamily = JetBrainsMonoFontFamily,
@@ -664,21 +715,30 @@ fun HudDashboardScreen(
                                     color = TextSecondary
                                 )
                             } else {
-                                consoleLines.takeLast(14).reversed().forEach { line ->
-                                    val color = when (line.level) {
-                                        "OK" -> NeonEmerald
-                                        "WA" -> AmberGold
-                                        "ERR" -> CoralRed
-                                        "WARN" -> AmberGold
-                                        else -> ElectricCyan
+                                LazyColumn(
+                                    state = consoleListState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("live_console_list"),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    contentPadding = PaddingValues(bottom = 8.dp)
+                                ) {
+                                    items(orderedConsole, key = { "console_${it.id}" }) { line ->
+                                        val color = when (line.level) {
+                                            "OK" -> NeonEmerald
+                                            "WA" -> AmberGold
+                                            "ERR" -> CoralRed
+                                            "WARN" -> AmberGold
+                                            else -> ElectricCyan
+                                        }
+                                        Text(
+                                            text = "[${line.timeLabel}] ${line.message}",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp,
+                                            color = color
+                                        )
                                     }
-                                    Text(
-                                        text = "[${line.timeLabel}] ${line.message}",
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 11.sp,
-                                        lineHeight = 14.sp,
-                                        color = color
-                                    )
                                 }
                             }
                         }

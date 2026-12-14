@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 data class PermissionStatus(
     val canDrawOverlays: Boolean = false,
     val isWaNotificationAccessEnabled: Boolean = false,
+    val isWaAccessibilityEnabled: Boolean = false,
     val hasPostNotifications: Boolean = true
 )
 
@@ -64,6 +65,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val isOverlayRunning: StateFlow<Boolean> = coordinator.isOverlayRunning
     val isWaListenerConnected: StateFlow<Boolean> = coordinator.isWaListenerConnected
+    val isWaAccessibilityConnected: StateFlow<Boolean> = coordinator.isWaAccessibilityConnected
     val isBurstRunning: StateFlow<Boolean> = coordinator.isBurstRunning
     val profileStates: StateFlow<Map<Long, ProfileRunState>> = coordinator.profileStates
     val consoleLines: StateFlow<List<ConsoleLine>> = coordinator.consoleLines
@@ -114,6 +116,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _permissions.value = PermissionStatus(
             canDrawOverlays = overlayGranted,
             isWaNotificationAccessEnabled = PermissionHelper.isNotificationListenerEnabled(ctx),
+            isWaAccessibilityEnabled = PermissionHelper.isAccessibilityServiceEnabled(ctx),
             hasPostNotifications = PermissionHelper.hasPostNotificationsPermission(ctx)
         )
         return overlayGranted
