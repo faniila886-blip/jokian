@@ -7,11 +7,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,9 +26,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -48,7 +52,9 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,6 +67,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.BrowserProfile
+import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import com.example.data.repository.MultiProfileRowMode
 import com.example.ui.theme.AmberGold
@@ -72,16 +80,33 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.TerminalBorder
 import com.example.ui.viewmodel.MainViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CsvConfigScreen(viewModel: MainViewModel) {
     val context = LocalContext.current
-    val csvRows by viewModel.csvRows.collectAsStateWithLifecycle()
+    val csvDatasets by viewModel.csvDatasets.collectAsStateWithLifecycle()
+    val allCsvRows by viewModel.csvRows.collectAsStateWithLifecycle()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     var showPasteDialog by remember { mutableStateOf(false) }
+    var inspectedDatasetId by remember { mutableLongStateOf(0L) }
+    var rowTargetProfileId by remember { mutableLongStateOf(0L) } // 0L = Default Global
+
     var apiAttemptsInput by remember(settings.apiMaxAttempts) { mutableStateOf(settings.apiMaxAttempts.toString()) }
     var spamShotsInput by remember(settings.spamMaxShots) { mutableStateOf(settings.spamMaxShots.toString()) }
     var spamIntervalInput by remember(settings.spamIntervalMs) { mutableStateOf(settings.spamIntervalMs.toString()) }
+
+    val activeGlobalDatasetId = remember(csvDatasets, settings.activeCsvDatasetId) {
+        csvDatasets.firstOrNull { it.id == settings.activeCsvDatasetId }?.id
+            ?: csvDatasets.firstOrNull()?.id ?: 0L
+    }
+
+    LaunchedEffect(csvDatasets, activeGlobalDatasetId) {
+        if (csvDatasets.none { it.id == inspectedDatasetId }) {
+            inspectedDatasetId = activeGlobalDatasetId
+        }
+    }
 
     val openCsvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -101,15 +126,21 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
                 val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
             }
-        }.getOrNull() ?: "data.csv"
+        }.getOrNull() ?: "data_${csvDatasets.size + 1}.csv"
 
-        viewModel.importCsvText(displayName, content) { count ->
-            Toast.makeText(
-                context,
-                if (count > 0) "CSV dimuat: $count baris." else "Format CSV tidak valid.",
-                Toast.LENGTH_SHORT
-            ).show()
+        viewModel.importCsvText(displayName, content) { count, newId ->
+            if (count > 0) {
+                inspectedDatasetId = newId
+                Toast.makeText(context, "CSV '$displayName' ditambahkan ($count baris).", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Format CSV tidak valid.", Toast.LENGTH_SHORT).show()
+            }
         }
+    }
+
+    val inspectedDataset = csvDatasets.firstOrNull { it.id == inspectedDatasetId }
+    val inspectedRows = remember(allCsvRows, inspectedDatasetId) {
+        allCsvRows.filter { it.datasetId == inspectedDatasetId }.sortedBy { it.rowIndex }
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -120,7 +151,7 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Import / Paste CSV Card
+            // 1. Import / Tambah CSV Card
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -138,23 +169,19 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
                             Icon(Icons.Default.TableChart, null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Data CSV Target Form", style = MaterialTheme.typography.titleMedium)
+                                Text("Daftar CSV Multi-Data (${csvDatasets.size} File)", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    text = if (settings.lastCsvFileName.isNotBlank()) {
-                                        "${settings.lastCsvFileName} • ${csvRows.size} baris"
-                                    } else {
-                                        "Kolom: EMAIL, NAMA, NOMOR (NO KENDARAAN), FOTO KENDARAAN"
-                                    },
+                                    text = "Setiap import CSV akan ditambahkan ke daftar (tidak menimpa CSV lama). Tiap profile di tab Akun bisa memilih file CSV-nya sendiri.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            if (csvRows.isNotEmpty()) {
+                            if (csvDatasets.isNotEmpty()) {
                                 IconButton(
-                                    onClick = { viewModel.clearCsvRows() },
-                                    modifier = Modifier.testTag("clear_csv_btn")
+                                    onClick = { viewModel.clearAllCsvDatasets() },
+                                    modifier = Modifier.testTag("clear_all_csv_btn")
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Hapus CSV", tint = CoralRed)
+                                    Icon(Icons.Default.DeleteSweep, contentDescription = "Hapus semua CSV", tint = CoralRed)
                                 }
                             }
                         }
@@ -179,7 +206,7 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
                             ) {
                                 Icon(Icons.Default.UploadFile, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Pilih File CSV", fontWeight = FontWeight.Bold)
+                                Text("Tambah CSV", fontWeight = FontWeight.Bold)
                             }
                             OutlinedButton(
                                 onClick = { showPasteDialog = true },
@@ -196,7 +223,129 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
                 }
             }
 
-            // 2. Multi-Profile Row Strategy & Bot Engine Config
+            // 2. All Imported CSV Datasets List (each with individual Delete button)
+            if (csvDatasets.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("Belum Ada Daftar CSV", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Tekan Tambah CSV atau Paste CSV. Anda bisa mengimpor banyak file CSV untuk masing-masing profile Google.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(csvDatasets, key = { it.id }) { dataset ->
+                    val dsRows = allCsvRows.filter { it.datasetId == dataset.id }
+                    val assignedProfiles = profiles.filter { p ->
+                        p.selectedCsvDatasetId == dataset.id ||
+                            (p.selectedCsvDatasetId == 0L && dataset.id == activeGlobalDatasetId)
+                    }
+                    CsvDatasetCard(
+                        dataset = dataset,
+                        rows = dsRows,
+                        isGlobalDefault = dataset.id == activeGlobalDatasetId,
+                        isInspected = dataset.id == inspectedDatasetId,
+                        assignedProfiles = assignedProfiles,
+                        onInspect = { inspectedDatasetId = dataset.id },
+                        onSetDefault = {
+                            viewModel.selectGlobalCsvDataset(dataset.id)
+                            inspectedDatasetId = dataset.id
+                        },
+                        onDelete = { viewModel.deleteCsvDataset(dataset) }
+                    )
+                }
+            }
+
+            // 3. Inspected CSV Rows Section
+            if (inspectedDataset != null && inspectedRows.isNotEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Baris Data: ${inspectedDataset.name} (${inspectedRows.size} baris)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ElectricCyan
+                            )
+                            Text(
+                                text = "Pilih target lalu ketuk baris di bawah untuk set baris aktif:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = rowTargetProfileId == 0L,
+                                    onClick = { rowTargetProfileId = 0L },
+                                    label = { Text("Default Global", fontSize = 11.sp) }
+                                )
+                                profiles.forEach { prof ->
+                                    FilterChip(
+                                        selected = rowTargetProfileId == prof.id,
+                                        onClick = { rowTargetProfileId = prof.id },
+                                        label = { Text(prof.name, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                items(inspectedRows, key = { it.id }) { row ->
+                    val targetProf = profiles.firstOrNull { it.id == rowTargetProfileId }
+                    val isActive = if (targetProf == null) {
+                        inspectedDataset.id == activeGlobalDatasetId && row.rowIndex == settings.currentCsvIndex
+                    } else {
+                        targetProf.selectedCsvDatasetId == inspectedDataset.id && row.rowIndex == targetProf.selectedCsvRowIndex
+                    }
+
+                    CsvRowCard(
+                        row = row,
+                        isActive = isActive,
+                        onSelect = {
+                            if (targetProf == null) {
+                                viewModel.setCurrentCsvIndex(row.rowIndex, inspectedDataset.id)
+                                Toast.makeText(
+                                    context,
+                                    "Default Global: ${inspectedDataset.name} baris #${row.rowIndex + 1}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                viewModel.assignProfileCsv(targetProf.id, inspectedDataset.id, row.rowIndex)
+                                Toast.makeText(
+                                    context,
+                                    "${targetProf.name}: ${inspectedDataset.name} baris #${row.rowIndex + 1}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    )
+                }
+            }
+
+            // 4. Multi-Profile Row Strategy & Bot Engine Config
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -328,64 +477,155 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
                     }
                 }
             }
-
-            // 3. CSV Rows List
-            if (csvRows.isEmpty()) {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text("Belum Ada Baris CSV", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "Pilih file CSV atau Paste CSV agar semua profile Google siap menembak form saat link WA tertangkap.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            } else {
-                item {
-                    Text(
-                        text = "Daftar Baris CSV (Ketuk untuk pilih baris aktif)",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = ElectricCyan
-                    )
-                }
-                items(csvRows, key = { it.id }) { row ->
-                    CsvRowCard(
-                        row = row,
-                        isActive = row.rowIndex == settings.currentCsvIndex,
-                        onSelect = { viewModel.setCurrentCsvIndex(row.rowIndex) }
-                    )
-                }
-            }
         }
     }
 
     if (showPasteDialog) {
         PasteCsvDialog(
+            defaultFileName = "csv_${csvDatasets.size + 1}.csv",
             onDismiss = { showPasteDialog = false },
             onImport = { name, raw ->
                 showPasteDialog = false
-                viewModel.importCsvText(name, raw) { count ->
-                    Toast.makeText(
-                        context,
-                        if (count > 0) "CSV dimuat: $count baris." else "Format CSV tidak valid.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                viewModel.importCsvText(name, raw) { count, newId ->
+                    if (count > 0) {
+                        inspectedDatasetId = newId
+                        Toast.makeText(context, "CSV '$name' ditambahkan ($count baris).", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Format CSV tidak valid.", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CsvDatasetCard(
+    dataset: CsvDatasetEntity,
+    rows: List<CsvRowEntity>,
+    isGlobalDefault: Boolean,
+    isInspected: Boolean,
+    assignedProfiles: List<BrowserProfile>,
+    onInspect: () -> Unit,
+    onSetDefault: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val pendingCount = rows.count { it.status == "PENDING" }
+    val successCount = rows.count { it.status == "SUCCESS" }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onInspect)
+            .testTag("csv_dataset_card_${dataset.id}"),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isInspected) ElectricCyan.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface
+        ),
+        border = BorderStroke(
+            width = if (isInspected || isGlobalDefault) 1.5.dp else 1.dp,
+            color = when {
+                isInspected -> ElectricCyan
+                isGlobalDefault -> NeonEmerald.copy(alpha = 0.7f)
+                else -> TerminalBorder
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Description, null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = dataset.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${rows.size} baris • $pendingCount pending • $successCount sukses",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (isGlobalDefault) {
+                    Surface(color = NeonEmerald.copy(alpha = 0.16f), shape = RoundedCornerShape(6.dp)) {
+                        Text(
+                            text = "DEFAULT",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NeonEmerald,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("delete_csv_dataset_btn_${dataset.id}")
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = "Hapus CSV ${dataset.name}", tint = CoralRed)
+                }
+            }
+
+            if (assignedProfiles.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    assignedProfiles.forEach { p ->
+                        Surface(
+                            color = ElectricCyan.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(5.dp)
+                        ) {
+                            Text(
+                                text = "${p.name} (#${p.selectedCsvRowIndex + 1})",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                color = ElectricCyan,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onInspect,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (isInspected) "Sedang Dilihat" else "Lihat Baris (${rows.size})",
+                        fontSize = 11.sp
+                    )
+                }
+                if (!isGlobalDefault) {
+                    Button(
+                        onClick = onSetDefault,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NeonEmerald.copy(alpha = 0.18f),
+                            contentColor = NeonEmerald
+                        )
+                    ) {
+                        Text("Jadikan Default", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -480,18 +720,27 @@ private fun CsvRowCard(
 
 @Composable
 private fun PasteCsvDialog(
+    defaultFileName: String,
     onDismiss: () -> Unit,
     onImport: (fileName: String, content: String) -> Unit
 ) {
+    var fileName by remember { mutableStateOf(defaultFileName) }
     var rawText by remember {
         mutableStateOf("EMAIL,NAMA,NOMOR,FOTO KENDARAAN\n")
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Paste Isi CSV") },
+        title = { Text("Tambah CSV dari Teks") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = fileName,
+                    onValueChange = { fileName = it },
+                    label = { Text("Nama Data CSV") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Text(
                     text = "Mendukung pemisah koma (,) atau titik koma (;). Kolom minimal: EMAIL, NAMA, NOMOR / NO KENDARAAN, FOTO KENDARAAN.",
                     style = MaterialTheme.typography.bodySmall
@@ -510,10 +759,12 @@ private fun PasteCsvDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onImport("pasted_data.csv", rawText) },
+                onClick = { onImport(fileName.trim().ifBlank { defaultFileName }, rawText) },
                 modifier = Modifier.testTag("confirm_paste_csv_btn")
             ) {
-                Text("Muat CSV")
+                Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Tambahkan CSV")
             }
         },
         dismissButton = {

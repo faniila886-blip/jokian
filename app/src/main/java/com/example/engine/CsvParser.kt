@@ -4,8 +4,30 @@ import com.example.data.model.CsvRowEntity
 
 object CsvParser {
 
-    fun parse(text: String): List<CsvRowEntity> {
+    private fun detectDelimiter(text: String): Char {
+        val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+        var commaCount = 0
+        var semiCount = 0
+        var tabCount = 0
+        var inQuotes = false
+        for (ch in firstLine) {
+            when (ch) {
+                '"' -> inQuotes = !inQuotes
+                ',' -> if (!inQuotes) commaCount++
+                ';' -> if (!inQuotes) semiCount++
+                '\t' -> if (!inQuotes) tabCount++
+            }
+        }
+        return when {
+            semiCount > commaCount && semiCount >= tabCount -> ';'
+            tabCount > commaCount && tabCount > semiCount -> '\t'
+            else -> ','
+        }
+    }
+
+    fun parse(text: String, datasetId: Long = 0L): List<CsvRowEntity> {
         val cleanText = text.removePrefix("\uFEFF")
+        val delimiter = detectDelimiter(cleanText)
         val rawRows = mutableListOf<List<String>>()
         var row = mutableListOf<String>()
         val field = StringBuilder()
@@ -27,7 +49,7 @@ object CsvParser {
                     }
                 }
                 ch == '"' -> inQuotes = true
-                ch == ',' -> {
+                ch == delimiter -> {
                     row.add(field.toString().trim())
                     field.clear()
                 }
@@ -70,6 +92,7 @@ object CsvParser {
 
         return rawRows.drop(1).mapIndexed { idx, values ->
             CsvRowEntity(
+                datasetId = datasetId,
                 rowIndex = idx,
                 email = findCol(values, "EMAIL"),
                 nama = findCol(values, "NAMA"),

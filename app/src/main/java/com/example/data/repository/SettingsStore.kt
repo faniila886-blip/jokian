@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -15,18 +16,19 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 enum class MultiProfileRowMode(val label: String, val description: String) {
     SAME_ROW_ALL_PROFILES(
-        label = "Semua Profile 1 Baris",
-        description = "Semua akun Google aktif menembak baris CSV aktif bersamaan (parallel burst)."
+        label = "Baris Pilihan / Aktif",
+        description = "Tiap profile pakai CSV & baris pilihannya sendiri (atau baris global jika ikut Default)."
     ),
     ROUND_ROBIN_PER_PROFILE(
-        label = "1 Baris Per Profile",
-        description = "Profile ke-1 pakai baris aktif, Profile ke-2 pakai baris berikutnya, dst."
+        label = "Bagi Baris Otomatis",
+        description = "Profile yang memakai CSV yang sama otomatis mendapat baris berurutan berbeda."
     )
 }
 
 data class AppSettings(
     val isWatcherArmed: Boolean = false,
     val spamMode: Boolean = false, // Mode Ngengkel (20x/300ms -> 50x retry)
+    val activeCsvDatasetId: Long = 0L,
     val currentCsvIndex: Int = 0,
     val multiProfileRowMode: String = MultiProfileRowMode.SAME_ROW_ALL_PROFILES.name,
     val listenWhatsApp: Boolean = true,
@@ -49,6 +51,7 @@ class SettingsStore(private val context: Context) {
     private object Keys {
         val WATCHER_ARMED = booleanPreferencesKey("watcher_armed")
         val SPAM_MODE = booleanPreferencesKey("spam_mode")
+        val ACTIVE_CSV_DATASET_ID = longPreferencesKey("active_csv_dataset_id")
         val CURRENT_CSV_INDEX = intPreferencesKey("current_csv_index")
         val ROW_MODE = stringPreferencesKey("multi_profile_row_mode")
         val LISTEN_WA = booleanPreferencesKey("listen_wa")
@@ -70,6 +73,7 @@ class SettingsStore(private val context: Context) {
         AppSettings(
             isWatcherArmed = prefs[Keys.WATCHER_ARMED] ?: false,
             spamMode = prefs[Keys.SPAM_MODE] ?: false,
+            activeCsvDatasetId = prefs[Keys.ACTIVE_CSV_DATASET_ID] ?: 0L,
             currentCsvIndex = prefs[Keys.CURRENT_CSV_INDEX] ?: 0,
             multiProfileRowMode = prefs[Keys.ROW_MODE] ?: MultiProfileRowMode.SAME_ROW_ALL_PROFILES.name,
             listenWhatsApp = prefs[Keys.LISTEN_WA] ?: true,
@@ -94,6 +98,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setSpamMode(enabled: Boolean) {
         context.dataStore.edit { it[Keys.SPAM_MODE] = enabled }
+    }
+
+    suspend fun setActiveCsvDatasetId(datasetId: Long) {
+        context.dataStore.edit { it[Keys.ACTIVE_CSV_DATASET_ID] = datasetId.coerceAtLeast(0L) }
     }
 
     suspend fun setCurrentCsvIndex(index: Int) {

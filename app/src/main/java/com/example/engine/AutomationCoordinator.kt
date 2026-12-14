@@ -2,6 +2,7 @@ package com.example.engine
 
 import android.content.Context
 import com.example.data.model.BrowserProfile
+import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import com.example.data.repository.MultiProfileRowMode
 import com.example.data.repository.SettingsStore
@@ -48,6 +49,14 @@ data class CaughtLinkEvent(
     val sender: String,
     val source: String,
     val timestamp: Long = System.currentTimeMillis()
+)
+
+data class ProfileRowAssignment(
+    val profile: BrowserProfile,
+    val dataset: CsvDatasetEntity,
+    val row: CsvRowEntity,
+    val totalRowsInDataset: Int,
+    val usesGlobalDefault: Boolean
 )
 
 class AutomationCoordinator(
@@ -126,33 +135,105 @@ class AutomationCoordinator(
         _consoleLines.value = emptyList()
     }
 
+    private suspend fun resolveAssignments(): List<ProfileRowAssignment> {
+        val datasets = repository.getCsvDatasetsOnce()
+        if (datasets.isEmpty()) return emptyList()
+
+        val allRows = repository.getCsvRowsOnce()
+        val enabledProfiles = repository.getEnabledProfiles()
+        if (enabledProfiles.isEmpty()) return emptyList()
+
+        val settings = settingsStore.settingsFlow.first()
+        val globalDataset = datasets.firstOrNull { it.id == settings.activeCsvDatasetId }
+            ?: datasets.first()
+
+        // Group profiles by target dataset so round-robin offsets cleanly per shared dataset
+        val datasetGroupIndexMap = mutableMapOf<Long, Int>()
+        val result = mutableListOf<ProfileRowAssignment>()
+
+        for (profile in enabledProfiles) {
+            val usesGlobal = profile.selectedCsvDatasetId <= 0L ||
+                datasets.none { it.id == profile.selectedCsvDatasetId }
+            val targetDataset = if (usesGlobal) {
+                globalDataset
+            } else {
+                datasets.first { it.id == profile.selectedCsvDatasetId }
+            }
+            val dsRows = allRows.filter { it.datasetId == targetDataset.id }.sortedBy { it.rowIndex }
+            if (dsRows.isEmpty()) continue
+
+            val groupIdx = datasetGroupIndexMap.getOrPut(targetDataset.id) { 0 }
+            datasetGroupIndexMap[targetDataset.id] = groupIdx + 1
+
+            val baseRowIdx = if (usesGlobal) {
+                settings.currentCsvIndex.coerceIn(0, dsRows.lastIndex)
+            } else {
+                profile.selectedCsvRowIndex.coerceIn(0, dsRows.lastIndex)
+            }
+
+            val finalRowIdx = if (
+                settings.multiProfileRowMode == MultiProfileRowMode.ROUND_ROBIN_PER_PROFILE.name &&
+                groupIdx > 0
+            ) {
+                (baseRowIdx + groupIdx) % dsRows.size
+            } else {
+                baseRowIdx
+            }
+
+            result.add(
+                ProfileRowAssignment(
+                    profile = profile,
+                    dataset = targetDataset,
+                    row = dsRows[finalRowIdx],
+                    totalRowsInDataset = dsRows.size,
+                    usesGlobalDefault = usesGlobal
+                )
+            )
+        }
+        return result
+    }
+
     fun startWatcher() {
         scope.launch(Dispatchers.IO) {
-            val rows = repository.getCsvRowsOnce()
-            if (rows.isEmpty()) {
-                appendLog("ERR", "Upload file CSV (EMAIL, NAMA, NOMOR, FOTO KENDARAAN) dulu!")
+            val datasets = repository.getCsvDatasetsOnce()
+            val allRows = repository.getCsvRowsOnce()
+            if (datasets.isEmpty() || allRows.isEmpty()) {
+                appendLog("ERR", "Upload minimal 1 file CSV (EMAIL, NAMA, NOMOR, FOTO KENDARAAN) dulu!")
                 return@launch
             }
             val profiles = repository.getEnabledProfiles()
             if (profiles.isEmpty()) {
-                appendLog("ERR", "Belum ada profile Google aktif! Buat & login minimal 1 profile.")
+                appendLog("ERR", "Belum ada profile Google aktif! Buat & centang minimal 1 profile.")
                 return@launch
             }
             val missingAuth = profiles.filter { !it.hasSapisidAuth() }
             if (missingAuth.size == profiles.size) {
-                appendLog("ERR", "Semua profile aktif belum punya cookies Google (SAPISID). Login Google dulu di tab Profiles!")
+                appendLog("ERR", "Semua profile aktif belum punya cookies Google (SAPISID). Login Google dulu di tab Akun!")
+                return@launch
+            }
+
+            val assignments = resolveAssignments()
+            if (assignments.isEmpty()) {
+                appendLog("ERR", "Tidak ada baris CSV yang valid untuk profile aktif.")
                 return@launch
             }
 
             val settings = settingsStore.settingsFlow.first()
-            val idx = if (settings.currentCsvIndex >= rows.size) 0 else settings.currentCsvIndex
-            settingsStore.setCurrentCsvIndex(idx)
             settingsStore.setWatcherArmed(true)
+
+            val summary = assignments.joinToString(", ") {
+                "${it.profile.name}→${it.dataset.name}#${it.row.rowIndex + 1}"
+            }
             appendLog(
                 "OK",
-                "Watcher AKTIF (${profiles.size} profile siap, baris ${idx + 1}/${rows.size}, ${if (settings.spamMode) "MODE NGENGKEL" else "NORMAL 20x"}). Menunggu link forms.gle/ dari WA..."
+                "Watcher AKTIF (${assignments.size} profile serentak | ${if (settings.spamMode) "MODE NGENGKEL" else "NORMAL 20x"}): $summary. Menunggu link forms.gle/ dari WA..."
             )
-            prewarmPhotoForRow(rows[idx], profiles.firstOrNull { it.hasSapisidAuth() })
+            // Prewarm photos for all assigned profile rows concurrently
+            assignments.forEach { item ->
+                if (item.profile.hasSapisidAuth()) {
+                    prewarmPhotoForRow(item.row, item.profile)
+                }
+            }
         }
     }
 
@@ -171,7 +252,7 @@ class AutomationCoordinator(
         scope.launch(Dispatchers.IO) {
             val settings = settingsStore.settingsFlow.first()
             val cookieHeader = profile?.let {
-                ProfileWebViewHelper.extractGoogleCookies(it).fullCookieHeader
+                ProfileWebViewHelper.extractGoogleCookies(it, readLiveCookieStore = false).fullCookieHeader
             }.orEmpty()
             photoCompressor.prewarmForSource(
                 rawSource = row.fotoKendaraan,
@@ -230,87 +311,85 @@ class AutomationCoordinator(
         }
 
         activeBurstJob = scope.launch(Dispatchers.IO) {
-            val rows = repository.getCsvRowsOnce()
-            if (rows.isEmpty()) {
-                appendLog("ERR", "Data CSV kosong! Upload file CSV terlebih dahulu.")
-                return@launch
-            }
-            val enabledProfiles = repository.getEnabledProfiles()
-            if (enabledProfiles.isEmpty()) {
-                appendLog("ERR", "Tidak ada profile Google aktif!")
+            val assignments = resolveAssignments()
+            if (assignments.isEmpty()) {
+                appendLog("ERR", "Data CSV atau profile Google aktif kosong! Periksa tab Akun & CSV.")
                 return@launch
             }
             val settings = settingsStore.settingsFlow.first()
-            val startIndex = settings.currentCsvIndex.coerceIn(0, rows.lastIndex)
 
             _isBurstRunning.value = true
             appendLog(
                 "INFO",
-                "🚀 Memulai Multi-Profile Burst (${enabledProfiles.size} akun Google) untuk $formUrl | ${if (settings.spamMode) "SPAM NGENGKEL" else "NORMAL 20x"}"
+                "🚀 MULTI-API SERENTAK (${assignments.size} profile) menembak $formUrl | ${if (settings.spamMode) "SPAM NGENGKEL" else "NORMAL ${settings.apiMaxAttempts}x"}"
             )
-
-            // Assign rows to profiles based on MultiProfileRowMode
-            val assignments = enabledProfiles.mapIndexedNotNull { pIdx, profile ->
-                val targetRowIdx = if (settings.multiProfileRowMode == MultiProfileRowMode.ROUND_ROBIN_PER_PROFILE.name) {
-                    startIndex + pIdx
-                } else {
-                    startIndex
-                }
-                if (targetRowIdx < rows.size) profile to rows[targetRowIdx] else null
+            assignments.forEach { a ->
+                appendLog(
+                    "INFO",
+                    "  ↳ [${a.profile.name}] CSV '${a.dataset.name}' #${a.row.rowIndex + 1} (${a.row.nama} | ${a.row.nomor})"
+                )
             }
 
-            if (assignments.isEmpty()) {
-                appendLog("WARN", "Semua baris CSV sudah selesai diproses.")
-                settingsStore.setWatcherArmed(false)
-                _isBurstRunning.value = false
-                return@launch
-            }
-
-            _profileStates.value = assignments.associate { (p, r) ->
-                p.id to ProfileRunState(
-                    profileId = p.id,
-                    profileName = p.name,
-                    profileEmail = p.googleEmail,
+            _profileStates.value = assignments.associate { a ->
+                a.profile.id to ProfileRunState(
+                    profileId = a.profile.id,
+                    profileName = a.profile.name,
+                    profileEmail = a.profile.googleEmail,
                     phase = RunPhase.RUNNING,
-                    stepLabel = "BARIS #${r.rowIndex + 1}",
-                    lastMessage = "${r.nama} (${r.nomor})"
+                    stepLabel = "${a.dataset.name.take(8)} #${a.row.rowIndex + 1}",
+                    lastMessage = "${a.row.nama} (${a.row.nomor})"
                 )
             }
 
             try {
-                val outcomes = coroutineScope {
-                    assignments.map { (profile, row) ->
+                val results = coroutineScope {
+                    assignments.map { a ->
                         async(Dispatchers.IO) {
-                            formEngine.executeForProfile(
+                            val outcome = formEngine.executeForProfile(
                                 formUrl = formUrl,
-                                profile = profile,
-                                row = row,
-                                totalRows = rows.size,
+                                profile = a.profile,
+                                row = a.row,
+                                totalRows = a.totalRowsInDataset,
                                 settings = settings,
                                 shouldContinue = { _isBurstRunning.value },
                                 onStatusUpdate = { step, detail ->
-                                    updateProfileState(profile) {
+                                    updateProfileState(a.profile) {
                                         it.copy(phase = RunPhase.RUNNING, stepLabel = step, lastMessage = detail)
                                     }
                                 },
                                 onLog = { lvl, msg -> appendLog(lvl, msg) }
                             )
+                            a to outcome
                         }
                     }.awaitAll()
                 }
 
                 var anySuccess = false
-                var maxRowCompleted = startIndex - 1
+                var globalMaxCompleted = -1
+                var globalTotalRows = 0
 
-                outcomes.forEach { res ->
+                results.forEach { (assignment, res) ->
                     val ok = res.outcome == "success"
                     if (ok) {
                         anySuccess = true
                         repository.updateCsvRowStatus(res.row.id, "SUCCESS")
-                        if (res.row.rowIndex > maxRowCompleted) maxRowCompleted = res.row.rowIndex
+                        val nextRow = if (res.row.rowIndex + 1 < assignment.totalRowsInDataset) {
+                            res.row.rowIndex + 1
+                        } else {
+                            0
+                        }
+                        if (assignment.usesGlobalDefault) {
+                            if (res.row.rowIndex > globalMaxCompleted) {
+                                globalMaxCompleted = res.row.rowIndex
+                                globalTotalRows = assignment.totalRowsInDataset
+                            }
+                        } else {
+                            repository.setProfileCsvRowIndex(assignment.profile.id, nextRow)
+                        }
                     } else if (res.outcome == "failed" || res.outcome == "closed") {
                         repository.updateCsvRowStatus(res.row.id, "FAILED")
                     }
+
                     updateProfileState(res.profile) {
                         it.copy(
                             phase = if (ok) RunPhase.SUCCESS else RunPhase.ERROR,
@@ -327,14 +406,16 @@ class AutomationCoordinator(
                 }
 
                 if (anySuccess) {
-                    val nextIndex = (maxRowCompleted + 1).coerceAtLeast(startIndex + 1)
-                    settingsStore.setCurrentCsvIndex(nextIndex)
-                    if (nextIndex >= rows.size) {
-                        settingsStore.setWatcherArmed(false)
-                        appendLog("OK", "🎉 MISI SUKSES! Semua ${rows.size} baris CSV selesai terkirim!")
-                    } else {
-                        appendLog("OK", "✅ Baris berhasil! Lanjut menunggu link forms.gle/ untuk baris ${nextIndex + 1}/${rows.size}...")
-                        prewarmPhotoForRow(rows[nextIndex], enabledProfiles.firstOrNull { it.hasSapisidAuth() })
+                    if (globalMaxCompleted >= 0 && globalTotalRows > 0) {
+                        val nextGlobal = if (globalMaxCompleted + 1 < globalTotalRows) globalMaxCompleted + 1 else 0
+                        settingsStore.setCurrentCsvIndex(nextGlobal)
+                    }
+                    appendLog("OK", "✅ Multi-API burst selesai! Siap lanjut untuk link forms.gle/ berikutnya.")
+                    // Prewarm next rows for all enabled profiles
+                    resolveAssignments().forEach { nextA ->
+                        if (nextA.profile.hasSapisidAuth()) {
+                            prewarmPhotoForRow(nextA.row, nextA.profile)
+                        }
                     }
                 } else {
                     appendLog("ERR", "❌ Semua profile gagal pada link ini.")

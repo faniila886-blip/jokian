@@ -24,22 +24,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Cookie
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -65,6 +70,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.BrowserProfile
+import com.example.data.model.CsvDatasetEntity
+import com.example.data.model.CsvRowEntity
 import com.example.data.model.UserAgentPreset
 import com.example.engine.ProfileWebViewHelper
 import com.example.ui.theme.AmberGold
@@ -73,6 +80,7 @@ import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NeonEmerald
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.TerminalBorder
 import com.example.ui.viewmodel.MainViewModel
 
 private val PROFILE_ACCENT_COLORS = listOf(
@@ -90,8 +98,17 @@ fun ProfilesScreen(
     onOpenProfileBrowser: (Long) -> Unit
 ) {
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val csvDatasets by viewModel.csvDatasets.collectAsStateWithLifecycle()
+    val allCsvRows by viewModel.csvRows.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<BrowserProfile?>(null) }
+
+    val globalDatasetId = remember(csvDatasets, settings.activeCsvDatasetId) {
+        csvDatasets.firstOrNull { it.id == settings.activeCsvDatasetId }?.id
+            ?: csvDatasets.firstOrNull()?.id ?: 0L
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -129,14 +146,14 @@ fun ProfilesScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "Multi-Profile Akun Google (Isolasi Cookies)",
+                                text = "Multi-Profile Akun Google & Pilihan CSV",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
                                 text = if (ProfileWebViewHelper.isMultiProfileSupported()) {
-                                    "WebKit Multi-Profile AKTIF. Setiap profile memiliki session, cookies SAPISID, __Secure-1PAPISID, __Secure-3PAPISID, dan OUID terpisah untuk tembak API Form bersamaan."
+                                    "WebKit Multi-Profile AKTIF. Setiap profile punya cookies SAPISID terpisah & bisa diarahkan ke file CSV dan baris masing-masing untuk tembak API serentak."
                                 } else {
-                                    "Mode isolasi cookies per-profile aktif. Login Google di masing-masing browser profile untuk mengambil SAPISID."
+                                    "Mode isolasi cookies per-profile aktif. Login Google di tiap profile dan pilih file CSV untuk masing-masing profile."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -170,7 +187,7 @@ fun ProfilesScreen(
                                     style = MaterialTheme.typography.titleLarge
                                 )
                                 Text(
-                                    text = "Tambahkan beberapa profile terpisah, login akun Google berbeda di setiap profile, lalu ambil cookies SAPISID agar siap menembak form serentak.",
+                                    text = "Tambahkan beberapa profile terpisah, login akun Google berbeda di setiap profile, lalu pilih CSV untuk masing-masing profile.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -192,7 +209,13 @@ fun ProfilesScreen(
                     items(profiles, key = { it.id }) { profile ->
                         ProfileCard(
                             profile = profile,
+                            csvDatasets = csvDatasets,
+                            allCsvRows = allCsvRows,
+                            globalDatasetId = globalDatasetId,
+                            globalRowIndex = settings.currentCsvIndex,
                             onToggleEnabled = { viewModel.setProfileEnabled(profile.id, it) },
+                            onAssignCsv = { dsId, rowIdx -> viewModel.assignProfileCsv(profile.id, dsId, rowIdx) },
+                            onSelectRow = { rowIdx -> viewModel.setProfileCsvRowIndex(profile.id, rowIdx) },
                             onOpenBrowser = { onOpenProfileBrowser(profile.id) },
                             onEdit = { editingProfile = profile },
                             onDelete = { viewModel.deleteProfile(profile) }
@@ -240,13 +263,36 @@ fun ProfilesScreen(
 @Composable
 private fun ProfileCard(
     profile: BrowserProfile,
+    csvDatasets: List<CsvDatasetEntity>,
+    allCsvRows: List<CsvRowEntity>,
+    globalDatasetId: Long,
+    globalRowIndex: Int,
     onToggleEnabled: (Boolean) -> Unit,
+    onAssignCsv: (datasetId: Long, rowIndex: Int) -> Unit,
+    onSelectRow: (rowIndex: Int) -> Unit,
     onOpenBrowser: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val accent = Color(profile.colorHex)
     val sapisidReady = profile.hasSapisidAuth()
+
+    var showCsvMenu by remember { mutableStateOf(false) }
+    var showRowMenu by remember { mutableStateOf(false) }
+
+    val usesGlobal = profile.selectedCsvDatasetId <= 0L ||
+        csvDatasets.none { it.id == profile.selectedCsvDatasetId }
+    val effectiveDatasetId = if (usesGlobal) globalDatasetId else profile.selectedCsvDatasetId
+    val effectiveDataset = csvDatasets.firstOrNull { it.id == effectiveDatasetId }
+    val datasetRows = remember(allCsvRows, effectiveDatasetId) {
+        allCsvRows.filter { it.datasetId == effectiveDatasetId }.sortedBy { it.rowIndex }
+    }
+    val effectiveRowIdx = if (usesGlobal) {
+        globalRowIndex.coerceIn(0, (datasetRows.size - 1).coerceAtLeast(0))
+    } else {
+        profile.selectedCsvRowIndex.coerceIn(0, (datasetRows.size - 1).coerceAtLeast(0))
+    }
+    val activeRow = datasetRows.getOrNull(effectiveRowIdx)
 
     Card(
         modifier = Modifier
@@ -335,6 +381,131 @@ private fun ProfileCard(
                         label = "OUID:${profile.ouid.take(8)}...",
                         color = NeonEmerald
                     )
+                }
+            }
+
+            // Per-Profile CSV Dataset & Row Picker
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                    .border(1.dp, TerminalBorder, RoundedCornerShape(8.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.TableChart, null, tint = ElectricCyan, modifier = Modifier.size(15.dp))
+                    Text(
+                        text = if (effectiveDataset == null) {
+                            "Data CSV: Belum ada CSV (import di tab CSV)"
+                        } else if (usesGlobal) {
+                            "CSV: Ikut Default (${effectiveDataset.name})"
+                        } else {
+                            "CSV Pilihan: ${effectiveDataset.name}"
+                        },
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp,
+                        color = if (effectiveDataset != null) ElectricCyan else AmberGold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (activeRow != null) {
+                    Text(
+                        text = "Baris #${activeRow.rowIndex + 1}/${datasetRows.size}: ${activeRow.nama} (${activeRow.nomor})",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = { showCsvMenu = true },
+                            enabled = csvDatasets.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pick_profile_csv_btn_${profile.id}")
+                        ) {
+                            Text(
+                                text = if (usesGlobal) "Ganti CSV (Default)" else "Ganti CSV",
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Default.ArrowDropDown, null, modifier = Modifier.size(16.dp))
+                        }
+
+                        DropdownMenu(
+                            expanded = showCsvMenu,
+                            onDismissRequest = { showCsvMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Ikut Default Global") },
+                                onClick = {
+                                    showCsvMenu = false
+                                    onAssignCsv(0L, 0)
+                                }
+                            )
+                            csvDatasets.forEach { ds ->
+                                DropdownMenuItem(
+                                    text = { Text("${ds.name} (${ds.rowCount} baris)") },
+                                    onClick = {
+                                        showCsvMenu = false
+                                        onAssignCsv(ds.id, 0)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (datasetRows.isNotEmpty() && !usesGlobal) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { showRowMenu = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pick_profile_row_btn_${profile.id}")
+                            ) {
+                                Text(
+                                    text = "Baris #${effectiveRowIdx + 1}",
+                                    fontSize = 11.sp
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Icon(Icons.Default.ArrowDropDown, null, modifier = Modifier.size(16.dp))
+                            }
+
+                            DropdownMenu(
+                                expanded = showRowMenu,
+                                onDismissRequest = { showRowMenu = false }
+                            ) {
+                                datasetRows.forEach { r ->
+                                    DropdownMenuItem(
+                                        text = { Text("#${r.rowIndex + 1} • ${r.nama} (${r.nomor})") },
+                                        onClick = {
+                                            showRowMenu = false
+                                            onSelectRow(r.rowIndex)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

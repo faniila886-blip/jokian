@@ -1,21 +1,25 @@
 package com.example.data.repository
 
 import com.example.data.local.BrowserProfileDao
+import com.example.data.local.CsvDatasetDao
 import com.example.data.local.CsvRowDao
 import com.example.data.local.ReportDao
 import com.example.data.model.ActivityLogEntity
 import com.example.data.model.ApiReportEntity
 import com.example.data.model.BrowserProfile
+import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import kotlinx.coroutines.flow.Flow
 import java.util.UUID
 
 class VeloRepository(
     private val profileDao: BrowserProfileDao,
+    private val csvDatasetDao: CsvDatasetDao,
     private val csvRowDao: CsvRowDao,
     private val reportDao: ReportDao
 ) {
     val profilesFlow: Flow<List<BrowserProfile>> = profileDao.observeAll()
+    val csvDatasetsFlow: Flow<List<CsvDatasetEntity>> = csvDatasetDao.observeAll()
     val csvRowsFlow: Flow<List<CsvRowEntity>> = csvRowDao.observeAll()
     val recentReportsFlow: Flow<List<ApiReportEntity>> = reportDao.observeRecentReports()
     val recentActivityLogsFlow: Flow<List<ActivityLogEntity>> = reportDao.observeRecentActivityLogs()
@@ -46,6 +50,12 @@ class VeloRepository(
 
     suspend fun setProfileEnabled(id: Long, enabled: Boolean) =
         profileDao.setEnabledForBurst(id, enabled)
+
+    suspend fun setProfileCsvDataset(profileId: Long, datasetId: Long, rowIndex: Int = 0) =
+        profileDao.updateSelectedCsv(profileId, datasetId, rowIndex.coerceAtLeast(0))
+
+    suspend fun setProfileCsvRowIndex(profileId: Long, rowIndex: Int) =
+        profileDao.updateSelectedCsvRowIndex(profileId, rowIndex.coerceAtLeast(0))
 
     suspend fun getEnabledProfiles(): List<BrowserProfile> = profileDao.getEnabledOnce()
 
@@ -78,16 +88,41 @@ class VeloRepository(
         )
     }
 
-    suspend fun replaceCsvRows(rows: List<CsvRowEntity>) {
-        csvRowDao.clearAll()
-        csvRowDao.insertAll(rows)
+    // Multi-CSV Operations (Appends new CSV dataset without erasing existing ones)
+    suspend fun addCsvDataset(name: String, parsedRows: List<CsvRowEntity>): Long {
+        val datasetId = csvDatasetDao.insert(
+            CsvDatasetEntity(
+                name = name.trim().ifBlank { "data.csv" },
+                rowCount = parsedRows.size
+            )
+        )
+        val taggedRows = parsedRows.mapIndexed { idx, row ->
+            row.copy(id = 0, datasetId = datasetId, rowIndex = idx)
+        }
+        csvRowDao.insertAll(taggedRows)
+        return datasetId
     }
+
+    suspend fun getCsvDatasetsOnce(): List<CsvDatasetEntity> = csvDatasetDao.getAllOnce()
 
     suspend fun getCsvRowsOnce(): List<CsvRowEntity> = csvRowDao.getAllOnce()
 
+    suspend fun getCsvRowsForDataset(datasetId: Long): List<CsvRowEntity> =
+        csvRowDao.getByDatasetOnce(datasetId)
+
     suspend fun updateCsvRowStatus(id: Long, status: String) = csvRowDao.updateStatus(id, status)
 
-    suspend fun clearCsvRows() = csvRowDao.clearAll()
+    suspend fun deleteCsvDataset(datasetId: Long) {
+        profileDao.clearCsvAssignmentForDataset(datasetId)
+        csvRowDao.deleteByDataset(datasetId)
+        csvDatasetDao.deleteById(datasetId)
+    }
+
+    suspend fun clearAllCsvDatasets() {
+        profileDao.getAllOnce().forEach { profileDao.updateSelectedCsv(it.id, 0L, 0) }
+        csvRowDao.clearAll()
+        csvDatasetDao.clearAll()
+    }
 
     suspend fun insertReport(report: ApiReportEntity) = reportDao.insertReport(report)
 

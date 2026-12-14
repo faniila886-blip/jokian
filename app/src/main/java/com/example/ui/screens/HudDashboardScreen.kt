@@ -97,7 +97,8 @@ fun HudDashboardScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
-    val csvRows by viewModel.csvRows.collectAsStateWithLifecycle()
+    val csvDatasets by viewModel.csvDatasets.collectAsStateWithLifecycle()
+    val allCsvRows by viewModel.csvRows.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val isOverlayRunning by viewModel.isOverlayRunning.collectAsStateWithLifecycle()
@@ -126,7 +127,12 @@ fun HudDashboardScreen(
 
     val enabledProfiles = profiles.filter { it.isEnabledForBurst }
     val loggedInCount = enabledProfiles.count { it.hasSapisidAuth() }
-    val activeRow = csvRows.getOrNull(settings.currentCsvIndex)
+    val globalDataset = csvDatasets.firstOrNull { it.id == settings.activeCsvDatasetId } ?: csvDatasets.firstOrNull()
+    val globalRows = remember(allCsvRows, globalDataset) {
+        if (globalDataset == null) emptyList()
+        else allCsvRows.filter { it.datasetId == globalDataset.id }.sortedBy { it.rowIndex }
+    }
+    val activeRow = globalRows.getOrNull(settings.currentCsvIndex)
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -192,9 +198,7 @@ fun HudDashboardScreen(
                                     style = MaterialTheme.typography.titleLarge
                                 )
                                 Text(
-                                    text = "$loggedInCount/${enabledProfiles.size} Google SAPISID siap • CSV ${
-                                        if (csvRows.isNotEmpty()) "${settings.currentCsvIndex + 1}/${csvRows.size}" else "0"
-                                    }",
+                                    text = "$loggedInCount/${enabledProfiles.size} Google SAPISID siap • ${csvDatasets.size} CSV (${allCsvRows.size} baris)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -386,11 +390,11 @@ fun HudDashboardScreen(
                             TextButton(onClick = onNavigateToCsv) {
                                 Icon(Icons.Default.TableChart, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("CSV (${csvRows.size})")
+                                Text("CSV (${csvDatasets.size})")
                             }
                         }
 
-                        if (activeRow != null) {
+                        if (activeRow != null && globalDataset != null) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -399,7 +403,7 @@ fun HudDashboardScreen(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = "BARIS AKTIF #${settings.currentCsvIndex + 1}/${csvRows.size}",
+                                    text = "DEFAULT: ${globalDataset.name} • BARIS #${settings.currentCsvIndex + 1}/${globalRows.size}",
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 10.sp,
                                     color = NeonEmerald
@@ -549,7 +553,17 @@ fun HudDashboardScreen(
                             }
                         } else {
                             enabledProfiles.forEach { profile ->
-                                ProfileMatrixRow(profile = profile, runState = profileStates[profile.id])
+                                val usesGlobal = profile.selectedCsvDatasetId <= 0L ||
+                                    csvDatasets.none { it.id == profile.selectedCsvDatasetId }
+                                val ds = if (usesGlobal) globalDataset
+                                else csvDatasets.firstOrNull { it.id == profile.selectedCsvDatasetId }
+                                val rIdx = if (usesGlobal) settings.currentCsvIndex else profile.selectedCsvRowIndex
+                                val csvSummary = if (ds != null) "${ds.name} #${rIdx + 1}" else "CSV kosong"
+                                ProfileMatrixRow(
+                                    profile = profile,
+                                    csvSummary = csvSummary,
+                                    runState = profileStates[profile.id]
+                                )
                             }
                         }
                     }
@@ -678,7 +692,11 @@ private fun PermissionRow(
 }
 
 @Composable
-private fun ProfileMatrixRow(profile: BrowserProfile, runState: ProfileRunState?) {
+private fun ProfileMatrixRow(
+    profile: BrowserProfile,
+    csvSummary: String,
+    runState: ProfileRunState?
+) {
     val phaseColor = when (runState?.phase) {
         RunPhase.RUNNING -> AmberGold
         RunPhase.SUCCESS -> NeonEmerald
@@ -710,7 +728,7 @@ private fun ProfileMatrixRow(profile: BrowserProfile, runState: ProfileRunState?
             Text(profile.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 text = runState?.lastMessage?.takeIf { it.isNotBlank() }
-                    ?: profile.googleEmail.ifBlank { "Login di tab Akun untuk ambil cookies" },
+                    ?: "$csvSummary • ${profile.googleEmail.ifBlank { "Login di tab Akun" }}",
                 fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

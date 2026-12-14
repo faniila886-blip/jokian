@@ -34,6 +34,8 @@ data class BrowserProfile(
     val sapisid3p: String = "",
     val ouid: String = "",
     val authUser: String = "0",
+    val selectedCsvDatasetId: Long = 0L, // 0L = ikut CSV default global
+    val selectedCsvRowIndex: Int = 0,
     val colorHex: Long = 0xFF00E5FF,
     val lastLoginAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis()

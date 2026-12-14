@@ -25,6 +25,7 @@ class VeloRunnerApp : Application() {
         database = AppDatabase.getInstance(this)
         repository = VeloRepository(
             profileDao = database.browserProfileDao(),
+            csvDatasetDao = database.csvDatasetDao(),
             csvRowDao = database.csvRowDao(),
             reportDao = database.reportDao()
         )

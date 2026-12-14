@@ -9,6 +9,7 @@ import androidx.room.Update
 import com.example.data.model.ActivityLogEntity
 import com.example.data.model.ApiReportEntity
 import com.example.data.model.BrowserProfile
+import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -41,6 +42,15 @@ interface BrowserProfileDao {
     @Query("UPDATE browser_profiles SET isEnabledForBurst = :enabled WHERE id = :id")
     suspend fun setEnabledForBurst(id: Long, enabled: Boolean)
 
+    @Query("UPDATE browser_profiles SET selectedCsvDatasetId = :datasetId, selectedCsvRowIndex = :rowIndex WHERE id = :id")
+    suspend fun updateSelectedCsv(id: Long, datasetId: Long, rowIndex: Int)
+
+    @Query("UPDATE browser_profiles SET selectedCsvRowIndex = :rowIndex WHERE id = :id")
+    suspend fun updateSelectedCsvRowIndex(id: Long, rowIndex: Int)
+
+    @Query("UPDATE browser_profiles SET selectedCsvDatasetId = 0, selectedCsvRowIndex = 0 WHERE selectedCsvDatasetId = :datasetId")
+    suspend fun clearCsvAssignmentForDataset(datasetId: Long)
+
     @Query(
         """
         UPDATE browser_profiles 
@@ -71,11 +81,38 @@ interface BrowserProfileDao {
 }
 
 @Dao
+interface CsvDatasetDao {
+    @Query("SELECT * FROM csv_datasets ORDER BY createdAt DESC, id DESC")
+    fun observeAll(): Flow<List<CsvDatasetEntity>>
+
+    @Query("SELECT * FROM csv_datasets ORDER BY createdAt DESC, id DESC")
+    suspend fun getAllOnce(): List<CsvDatasetEntity>
+
+    @Query("SELECT * FROM csv_datasets WHERE id = :id")
+    suspend fun getById(id: Long): CsvDatasetEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(dataset: CsvDatasetEntity): Long
+
+    @Query("DELETE FROM csv_datasets WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM csv_datasets")
+    suspend fun clearAll()
+}
+
+@Dao
 interface CsvRowDao {
-    @Query("SELECT * FROM csv_rows ORDER BY rowIndex ASC")
+    @Query("SELECT * FROM csv_rows ORDER BY datasetId ASC, rowIndex ASC")
     fun observeAll(): Flow<List<CsvRowEntity>>
 
-    @Query("SELECT * FROM csv_rows ORDER BY rowIndex ASC")
+    @Query("SELECT * FROM csv_rows WHERE datasetId = :datasetId ORDER BY rowIndex ASC")
+    fun observeByDataset(datasetId: Long): Flow<List<CsvRowEntity>>
+
+    @Query("SELECT * FROM csv_rows WHERE datasetId = :datasetId ORDER BY rowIndex ASC")
+    suspend fun getByDatasetOnce(datasetId: Long): List<CsvRowEntity>
+
+    @Query("SELECT * FROM csv_rows ORDER BY datasetId ASC, rowIndex ASC")
     suspend fun getAllOnce(): List<CsvRowEntity>
 
     @Query("SELECT COUNT(*) FROM csv_rows")
@@ -86,6 +123,9 @@ interface CsvRowDao {
 
     @Query("UPDATE csv_rows SET status = :status WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String)
+
+    @Query("DELETE FROM csv_rows WHERE datasetId = :datasetId")
+    suspend fun deleteByDataset(datasetId: Long)
 
     @Query("DELETE FROM csv_rows")
     suspend fun clearAll()

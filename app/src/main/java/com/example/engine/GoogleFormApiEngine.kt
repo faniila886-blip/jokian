@@ -9,10 +9,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -70,7 +73,14 @@ class GoogleFormApiEngine(
     private val repository: VeloRepository,
     val photoCompressor: PhotoCompressor
 ) {
+    private val apiDispatcher = Dispatcher().apply {
+        maxRequests = 256
+        maxRequestsPerHost = 128
+    }
+
     val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(apiDispatcher)
+        .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
@@ -107,7 +117,11 @@ class GoogleFormApiEngine(
         onLog: (level: String, msg: String) -> Unit
     ): FormRunOutcome {
         val overallStart = System.currentTimeMillis()
-        val cookies = ProfileWebViewHelper.extractGoogleCookies(profile, formUrl)
+        val cookies = ProfileWebViewHelper.extractGoogleCookies(
+            profile = profile,
+            extraUrl = formUrl,
+            readLiveCookieStore = !profile.hasSapisidAuth()
+        )
         val cookieHeader = cookies.fullCookieHeader
 
         if (!cookies.hasAuthCookies()) {
@@ -1253,6 +1267,7 @@ class GoogleFormApiEngine(
             }
         }
 
+        burstScope.cancel()
         return terminal.get() ?: ShootResult(false, "failed", lastFailDetail)
     }
 

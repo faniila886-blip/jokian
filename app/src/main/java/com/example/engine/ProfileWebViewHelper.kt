@@ -47,7 +47,8 @@ object ProfileWebViewHelper {
             }
         }
 
-        val cookieManager = getCookieManagerForProfile(profile)
+        val cookieManager = getCookieManagerForProfile(profile, allowGlobalFallback = true)
+            ?: CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(webView, true)
 
@@ -68,7 +69,10 @@ object ProfileWebViewHelper {
         return cookieManager
     }
 
-    fun getCookieManagerForProfile(profile: BrowserProfile): CookieManager {
+    fun getCookieManagerForProfile(
+        profile: BrowserProfile,
+        allowGlobalFallback: Boolean = false
+    ): CookieManager? {
         if (isMultiProfileSupported()) {
             val profileCm = runCatching {
                 ProfileStore.getInstance()
@@ -77,12 +81,14 @@ object ProfileWebViewHelper {
             }.getOrNull()
             if (profileCm != null) return profileCm
         }
-        return CookieManager.getInstance()
+        return if (allowGlobalFallback) runCatching { CookieManager.getInstance() }.getOrNull() else null
     }
 
-    fun extractGoogleCookies(profile: BrowserProfile, extraUrl: String? = null): ExtractedGoogleCookies {
-        val cm = getCookieManagerForProfile(profile)
-        cm.flush()
+    fun extractGoogleCookies(
+        profile: BrowserProfile,
+        extraUrl: String? = null,
+        readLiveCookieStore: Boolean = true
+    ): ExtractedGoogleCookies {
         val cookieMap = linkedMapOf<String, String>()
 
         fun parseInto(raw: String?) {
@@ -99,13 +105,24 @@ object ProfileWebViewHelper {
             }
         }
 
-        // Seed from stored snapshot first, then overwrite with live CookieManager values
+        // Always start from this profile's isolated snapshot stored in Room
         parseInto(profile.capturedCookies)
-        if (!extraUrl.isNullOrBlank()) {
-            parseInto(runCatching { cm.getCookie(extraUrl) }.getOrNull())
-        }
-        GOOGLE_COOKIE_DOMAINS.forEach { domainUrl ->
-            parseInto(runCatching { cm.getCookie(domainUrl) }.getOrNull())
+
+        // Only query WebView CookieManager if requested AND either multi-profile isolated or no snapshot yet
+        if (readLiveCookieStore) {
+            val cm = getCookieManagerForProfile(
+                profile = profile,
+                allowGlobalFallback = profile.capturedCookies.isBlank()
+            )
+            if (cm != null) {
+                runCatching { cm.flush() }
+                if (!extraUrl.isNullOrBlank()) {
+                    parseInto(runCatching { cm.getCookie(extraUrl) }.getOrNull())
+                }
+                GOOGLE_COOKIE_DOMAINS.forEach { domainUrl ->
+                    parseInto(runCatching { cm.getCookie(domainUrl) }.getOrNull())
+                }
+            }
         }
 
         val sapisid = cookieMap["SAPISID"].orEmpty().ifBlank { profile.sapisid }
@@ -123,8 +140,10 @@ object ProfileWebViewHelper {
     }
 
     fun clearProfileData(profile: BrowserProfile) {
-        val cm = getCookieManagerForProfile(profile)
-        cm.removeAllCookies(null)
-        cm.flush()
+        val cm = getCookieManagerForProfile(profile, allowGlobalFallback = false) ?: return
+        runCatching {
+            cm.removeAllCookies(null)
+            cm.flush()
+        }
     }
 }

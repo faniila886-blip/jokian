@@ -13,7 +13,10 @@ object GoogleAuthHelper {
     }
 
     fun buildSapisidAuthHeader(profile: BrowserProfile): String {
-        val extracted = ProfileWebViewHelper.extractGoogleCookies(profile)
+        val extracted = ProfileWebViewHelper.extractGoogleCookies(
+            profile = profile,
+            readLiveCookieStore = !profile.hasSapisidAuth()
+        )
         val s0 = extracted.sapisid.ifBlank { profile.sapisid }
         val s1 = extracted.sapisid1p.ifBlank { profile.sapisid1p }
         val s3 = extracted.sapisid3p.ifBlank { profile.sapisid3p }

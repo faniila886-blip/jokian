@@ -9,6 +9,7 @@ import com.example.VeloRunnerApp
 import com.example.data.model.ActivityLogEntity
 import com.example.data.model.ApiReportEntity
 import com.example.data.model.BrowserProfile
+import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import com.example.data.repository.AppSettings
 import com.example.engine.CaughtLinkEvent
@@ -41,6 +42,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val coordinator = app.coordinator
 
     val profiles: StateFlow<List<BrowserProfile>> = repository.profilesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val csvDatasets: StateFlow<List<CsvDatasetEntity>> = repository.csvDatasetsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val csvRows: StateFlow<List<CsvRowEntity>> = repository.csvRowsFlow
@@ -104,12 +108,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsStore.setMultiProfileRowMode(mode) }
     }
 
-    fun setCurrentCsvIndex(index: Int) {
+    fun selectGlobalCsvDataset(datasetId: Long) {
         viewModelScope.launch {
+            settingsStore.setActiveCsvDatasetId(datasetId)
+            settingsStore.setCurrentCsvIndex(0)
+            val rows = repository.getCsvRowsForDataset(datasetId)
+            val prof = repository.getEnabledProfiles().firstOrNull { it.hasSapisidAuth() }
+            rows.firstOrNull()?.let { coordinator.prewarmPhotoForRow(it, prof) }
+        }
+    }
+
+    fun setCurrentCsvIndex(index: Int, datasetId: Long? = null) {
+        viewModelScope.launch {
+            if (datasetId != null) {
+                settingsStore.setActiveCsvDatasetId(datasetId)
+            }
             settingsStore.setCurrentCsvIndex(index)
-            val rows = repository.getCsvRowsOnce()
+            val targetDs = datasetId ?: settings.value.activeCsvDatasetId
+            val rows = if (targetDs > 0L) repository.getCsvRowsForDataset(targetDs) else repository.getCsvRowsOnce()
             val prof = repository.getEnabledProfiles().firstOrNull { it.hasSapisidAuth() }
             rows.getOrNull(index)?.let { coordinator.prewarmPhotoForRow(it, prof) }
+        }
+    }
+
+    fun assignProfileCsv(profileId: Long, datasetId: Long, rowIndex: Int = 0) {
+        viewModelScope.launch {
+            repository.setProfileCsvDataset(profileId, datasetId, rowIndex)
+            val prof = repository.getProfileById(profileId)
+            val effectiveDs = if (datasetId > 0L) datasetId else {
+                settings.value.activeCsvDatasetId.takeIf { it > 0L }
+                    ?: repository.getCsvDatasetsOnce().firstOrNull()?.id ?: 0L
+            }
+            val rows = if (effectiveDs > 0L) repository.getCsvRowsForDataset(effectiveDs) else emptyList()
+            rows.getOrNull(rowIndex)?.let { row ->
+                if (prof?.hasSapisidAuth() == true) {
+                    coordinator.prewarmPhotoForRow(row, prof)
+                }
+            }
+            val dsName = if (datasetId == 0L) "Default Global"
+            else repository.getCsvDatasetsOnce().firstOrNull { it.id == datasetId }?.name ?: "CSV #$datasetId"
+            coordinator.appendLog("INFO", "Profile '${prof?.name ?: profileId}' diarahkan ke $dsName (baris #${rowIndex + 1}).")
+        }
+    }
+
+    fun setProfileCsvRowIndex(profileId: Long, rowIndex: Int) {
+        viewModelScope.launch {
+            repository.setProfileCsvRowIndex(profileId, rowIndex)
+            val prof = repository.getProfileById(profileId) ?: return@launch
+            val effectiveDs = if (prof.selectedCsvDatasetId > 0L) prof.selectedCsvDatasetId else {
+                settings.value.activeCsvDatasetId.takeIf { it > 0L }
+                    ?: repository.getCsvDatasetsOnce().firstOrNull()?.id ?: 0L
+            }
+            val rows = if (effectiveDs > 0L) repository.getCsvRowsForDataset(effectiveDs) else emptyList()
+            rows.getOrNull(rowIndex)?.let { row ->
+                if (prof.hasSapisidAuth()) coordinator.prewarmPhotoForRow(row, prof)
+            }
         }
     }
 
@@ -165,32 +218,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearConsoleDisplayOnly() = coordinator.clearConsoleDisplayOnly()
 
-    // CSV
-    fun importCsvText(fileName: String, text: String, onResult: (Int) -> Unit = {}) {
+    // Multi-CSV (Appends new CSV without deleting existing CSVs)
+    fun importCsvText(fileName: String, text: String, onResult: (Int, Long) -> Unit = { _, _ -> }) {
         viewModelScope.launch {
             val parsed = CsvParser.parse(text)
             if (parsed.isEmpty()) {
                 coordinator.appendLog("ERR", "CSV '$fileName' kosong atau format kolom tidak valid.")
-                onResult(0)
+                onResult(0, 0L)
                 return@launch
             }
-            coordinator.formEngine.photoCompressor.clearCache()
-            repository.clearAllReportsAndLogs()
-            repository.replaceCsvRows(parsed)
-            settingsStore.setCurrentCsvIndex(0)
+            val newDatasetId = repository.addCsvDataset(fileName, parsed)
+            val existingDatasets = repository.getCsvDatasetsOnce()
+            if (settings.value.activeCsvDatasetId == 0L || existingDatasets.size == 1) {
+                settingsStore.setActiveCsvDatasetId(newDatasetId)
+                settingsStore.setCurrentCsvIndex(0)
+            }
             settingsStore.setLastCsvFileName(fileName)
-            coordinator.appendLog("OK", "CSV dimuat ($fileName): ${parsed.size} baris siap (Full API | kompres 3-5KB).")
+            coordinator.appendLog("OK", "CSV ditambahkan ($fileName): ${parsed.size} baris siap (Total CSV tersimpan: ${existingDatasets.size}).")
             val prof = repository.getEnabledProfiles().firstOrNull { it.hasSapisidAuth() }
             coordinator.prewarmPhotoForRow(parsed.first(), prof)
-            onResult(parsed.size)
+            onResult(parsed.size, newDatasetId)
         }
     }
 
-    fun clearCsvRows() {
+    fun deleteCsvDataset(dataset: CsvDatasetEntity) {
         viewModelScope.launch {
-            repository.clearCsvRows()
+            repository.deleteCsvDataset(dataset.id)
+            val remaining = repository.getCsvDatasetsOnce()
+            if (settings.value.activeCsvDatasetId == dataset.id) {
+                val nextId = remaining.firstOrNull()?.id ?: 0L
+                settingsStore.setActiveCsvDatasetId(nextId)
+                settingsStore.setCurrentCsvIndex(0)
+            }
+            coordinator.appendLog("WARN", "CSV '${dataset.name}' dihapus.")
+        }
+    }
+
+    fun clearAllCsvDatasets() {
+        viewModelScope.launch {
+            repository.clearAllCsvDatasets()
+            settingsStore.setActiveCsvDatasetId(0L)
             settingsStore.setCurrentCsvIndex(0)
             settingsStore.setLastCsvFileName("")
+            coordinator.appendLog("WARN", "Semua daftar CSV dihapus.")
         }
     }
 
