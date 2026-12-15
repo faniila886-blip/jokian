@@ -253,8 +253,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsStore.setCompressPhotoEnabled(enabled) }
     }
 
-    fun setApiConfig(apiMaxAttempts: Int, spamShots: Int, spamIntervalMs: Int) {
-        viewModelScope.launch { settingsStore.setApiConfig(apiMaxAttempts, spamShots, spamIntervalMs) }
+    fun setApiConfig(
+        apiMaxAttempts: Int,
+        spamShots: Int,
+        spamIntervalMinMs: Int,
+        spamIntervalMaxMs: Int
+    ) {
+        viewModelScope.launch {
+            settingsStore.setApiConfig(apiMaxAttempts, spamShots, spamIntervalMinMs, spamIntervalMaxMs)
+        }
     }
 
     fun setDarkTheme(dark: Boolean) {

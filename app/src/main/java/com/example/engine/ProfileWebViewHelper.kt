@@ -1,6 +1,8 @@
 package com.example.engine
 
 import android.annotation.SuppressLint
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -8,6 +10,8 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.example.data.model.BrowserProfile
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 data class ExtractedGoogleCookies(
     val fullCookieHeader: String,
@@ -32,14 +36,35 @@ object ProfileWebViewHelper {
         "https://clients6.google.com/"
     )
 
+    @Volatile
+    private var multiProfileSupportedCache: Boolean? = null
+
+    private fun <T> runOnMainSync(timeoutMs: Long = 1500L, block: () -> T?): T? {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return runCatching(block).getOrNull()
+        }
+        var result: T? = null
+        val latch = CountDownLatch(1)
+        val posted = Handler(Looper.getMainLooper()).post {
+            result = runCatching(block).getOrNull()
+            latch.countDown()
+        }
+        if (!posted) return null
+        runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }
+        return result
+    }
+
     fun isMultiProfileSupported(): Boolean {
-        return runCatching {
+        multiProfileSupportedCache?.let { return it }
+        val supported = runCatching {
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
         }.getOrDefault(false)
+        multiProfileSupportedCache = supported
+        return supported
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun configureWebViewForProfile(webView: WebView, profile: BrowserProfile): CookieManager {
+    fun configureWebViewForProfile(webView: WebView, profile: BrowserProfile): CookieManager? {
         if (isMultiProfileSupported()) {
             runCatching {
                 ProfileStore.getInstance().getOrCreateProfile(profile.webkitProfileKey)
@@ -48,23 +73,29 @@ object ProfileWebViewHelper {
         }
 
         val cookieManager = getCookieManagerForProfile(profile, allowGlobalFallback = true)
-            ?: CookieManager.getInstance()
-        cookieManager.setAcceptCookie(true)
-        cookieManager.setAcceptThirdPartyCookies(webView, true)
+            ?: runCatching { CookieManager.getInstance() }.getOrNull()
+        if (cookieManager != null) {
+            runCatching {
+                cookieManager.setAcceptCookie(true)
+                cookieManager.setAcceptThirdPartyCookies(webView, true)
+            }
+        }
 
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            javaScriptCanOpenWindowsAutomatically = true
-            setSupportMultipleWindows(false)
-            loadWithOverviewMode = true
-            useWideViewPort = true
-            builtInZoomControls = true
-            displayZoomControls = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            cacheMode = WebSettings.LOAD_DEFAULT
-            userAgentString = profile.resolveUserAgent()
+        runCatching {
+            webView.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                javaScriptCanOpenWindowsAutomatically = true
+                setSupportMultipleWindows(false)
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                builtInZoomControls = true
+                displayZoomControls = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                cacheMode = WebSettings.LOAD_DEFAULT
+                userAgentString = profile.resolveUserAgent()
+            }
         }
         return cookieManager
     }
@@ -74,11 +105,11 @@ object ProfileWebViewHelper {
         allowGlobalFallback: Boolean = false
     ): CookieManager? {
         if (isMultiProfileSupported()) {
-            val profileCm = runCatching {
+            val profileCm = runOnMainSync {
                 ProfileStore.getInstance()
                     .getOrCreateProfile(profile.webkitProfileKey)
                     .cookieManager
-            }.getOrNull()
+            }
             if (profileCm != null) return profileCm
         }
         return if (allowGlobalFallback) runCatching { CookieManager.getInstance() }.getOrNull() else null

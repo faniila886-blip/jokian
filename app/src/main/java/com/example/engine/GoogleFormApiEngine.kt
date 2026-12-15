@@ -213,7 +213,8 @@ class GoogleFormApiEngine(
                     row = row,
                     totalRows = totalRows,
                     spamMax = settings.spamMaxShots,
-                    intervalMs = settings.spamIntervalMs,
+                    intervalMinMs = settings.spamIntervalMinMs,
+                    intervalMaxMs = settings.spamIntervalMaxMs,
                     shouldContinue = shouldContinue,
                     onStatusUpdate = onStatusUpdate,
                     onLog = onLog
@@ -1138,7 +1139,8 @@ class GoogleFormApiEngine(
         row: CsvRowEntity,
         totalRows: Int,
         spamMax: Int,
-        intervalMs: Int,
+        intervalMinMs: Int,
+        intervalMaxMs: Int,
         shouldContinue: () -> Boolean,
         onStatusUpdate: (String, String) -> Unit,
         onLog: (String, String) -> Unit
@@ -1149,6 +1151,10 @@ class GoogleFormApiEngine(
         val staleSynced = AtomicBoolean(false)
         val lock = Any()
         var lastFailDetail = "unknown"
+
+        val safeMinMs = minOf(intervalMinMs.coerceAtLeast(0), intervalMaxMs.coerceAtLeast(0))
+        val safeMaxMs = maxOf(intervalMinMs.coerceAtLeast(0), intervalMaxMs.coerceAtLeast(0))
+        val intervalSummary = if (safeMinMs == safeMaxMs) "${safeMinMs}ms" else "${safeMinMs}-${safeMaxMs}ms"
 
         fun abortAllActive() {
             activeCalls.toList().forEach { call -> runCatching { call.cancel() } }
@@ -1172,13 +1178,22 @@ class GoogleFormApiEngine(
                 break
             }
 
+            val nextDelayMs = if (attempt < spamMax) {
+                if (safeMaxMs > safeMinMs) kotlin.random.Random.nextInt(safeMinMs, safeMaxMs + 1) else safeMinMs
+            } else {
+                0
+            }
+
             val job = burstScope.launch {
                 if (terminal.get() != null) return@launch
                 val payload = synchronized(lock) {
                     buildFormApiPayload(uploadedItems, photoEntryId, fillState, headlessCtx)
                 }
-                onStatusUpdate("SPAM #$attempt/$spamMax", "Ngengkel (${intervalMs}ms)")
-                onLog("WA", "[${profile.name}] 🔥 [ULTI] Tembakan Ke: #$attempt/$spamMax (jeda ${intervalMs}ms)...")
+                onStatusUpdate("SPAM #$attempt/$spamMax", "Ngengkel ($intervalSummary)")
+                onLog(
+                    "WA",
+                    "[${profile.name}] 🔥 [ULTI] Tembakan Ke: #$attempt/$spamMax (jeda ${if (attempt < spamMax) "${nextDelayMs}ms" else "akhir"} | set $intervalSummary)..."
+                )
 
                 val req = Request.Builder()
                     .url(payload.postUrl)
@@ -1246,12 +1261,16 @@ class GoogleFormApiEngine(
                 }
             }
             jobs.add(job)
+            if (jobs.size > 64) {
+                jobs.removeAll { !it.isActive }
+            }
 
-            if (attempt < spamMax && terminal.get() == null) {
-                val steps = (intervalMs / 40).coerceAtLeast(1)
-                for (s in 0 until steps) {
-                    if (terminal.get() != null || !shouldContinue()) break
-                    delay(40)
+            if (attempt < spamMax && nextDelayMs > 0 && terminal.get() == null) {
+                var remainingMs = nextDelayMs.toLong()
+                while (remainingMs > 0L && terminal.get() == null && shouldContinue()) {
+                    val step = minOf(25L, remainingMs)
+                    delay(step)
+                    remainingMs -= step
                 }
             }
         }

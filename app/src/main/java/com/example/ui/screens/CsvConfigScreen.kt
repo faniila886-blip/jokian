@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -63,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -95,7 +97,8 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
 
     var apiAttemptsInput by remember(settings.apiMaxAttempts) { mutableStateOf(settings.apiMaxAttempts.toString()) }
     var spamShotsInput by remember(settings.spamMaxShots) { mutableStateOf(settings.spamMaxShots.toString()) }
-    var spamIntervalInput by remember(settings.spamIntervalMs) { mutableStateOf(settings.spamIntervalMs.toString()) }
+    var spamIntervalMinInput by remember(settings.spamIntervalMinMs) { mutableStateOf(settings.spamIntervalMinMs.toString()) }
+    var spamIntervalMaxInput by remember(settings.spamIntervalMaxMs) { mutableStateOf(settings.spamIntervalMaxMs.toString()) }
 
     val activeGlobalDatasetId = remember(csvDatasets, settings.activeCsvDatasetId) {
         csvDatasets.firstOrNull { it.id == settings.activeCsvDatasetId }?.id
@@ -394,31 +397,62 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
                                 onValueChange = { apiAttemptsInput = it.filter { c -> c.isDigit() } },
                                 label = { Text("Normal Retry") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f)
                             )
                             OutlinedTextField(
                                 value = spamShotsInput,
                                 onValueChange = { spamShotsInput = it.filter { c -> c.isDigit() } },
-                                label = { Text("Spam Shots") },
+                                label = { Text("Spam Shots (Bebas)") },
                                 singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = spamIntervalInput,
-                                onValueChange = { spamIntervalInput = it.filter { c -> c.isDigit() } },
-                                label = { Text("Interval ms") },
-                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f)
                             )
                         }
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = spamIntervalMinInput,
+                                onValueChange = { spamIntervalMinInput = it.filter { c -> c.isDigit() } },
+                                label = { Text("Interval Min (ms)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = spamIntervalMaxInput,
+                                onValueChange = { spamIntervalMaxInput = it.filter { c -> c.isDigit() } },
+                                label = { Text("Interval Max (ms)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Text(
+                            text = "Spam Shots tidak dibatasi. Isi Interval Min & Max berbeda (misal 100 dan 300) untuk jeda acak tiap tembakan, atau samakan untuk jeda tetap.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
                         Button(
                             onClick = {
-                                val retry = apiAttemptsInput.toIntOrNull() ?: 20
-                                val shots = spamShotsInput.toIntOrNull() ?: 20
-                                val interval = spamIntervalInput.toIntOrNull() ?: 300
-                                viewModel.setApiConfig(retry, shots, interval)
-                                Toast.makeText(context, "Konfigurasi API disimpan.", Toast.LENGTH_SHORT).show()
+                                val retry = (apiAttemptsInput.toIntOrNull() ?: 20).coerceAtLeast(1)
+                                val shots = (spamShotsInput.toIntOrNull() ?: 20).coerceAtLeast(1)
+                                val minMs = (spamIntervalMinInput.toIntOrNull() ?: 100).coerceAtLeast(0)
+                                val maxMs = (spamIntervalMaxInput.toIntOrNull() ?: minMs).coerceAtLeast(0)
+                                val finalMin = minOf(minMs, maxMs)
+                                val finalMax = maxOf(minMs, maxMs)
+                                viewModel.setApiConfig(retry, shots, finalMin, finalMax)
+                                val intervalDesc = if (finalMin == finalMax) "${finalMin}ms" else "${finalMin}-${finalMax}ms acak"
+                                Toast.makeText(
+                                    context,
+                                    "Tersimpan: ${shots}x shots • interval $intervalDesc",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             },
                             modifier = Modifier
                                 .fillMaxWidth()

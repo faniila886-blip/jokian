@@ -37,14 +37,22 @@ data class AppSettings(
     val linkCooldownSeconds: Int = 3,
     val apiMaxAttempts: Int = 20,
     val spamMaxShots: Int = 20,
-    val spamIntervalMs: Int = 300,
+    val spamIntervalMinMs: Int = 100,
+    val spamIntervalMaxMs: Int = 300,
     val spamNormalRetryMax: Int = 50,
     val compressPhotoEnabled: Boolean = true,
     val isDarkTheme: Boolean = true,
     val lastFormUrl: String = "",
     val lastHrefMatched: String = "",
     val lastCsvFileName: String = ""
-)
+) {
+    val spamIntervalLabel: String
+        get() = if (spamIntervalMinMs == spamIntervalMaxMs) {
+            "${spamIntervalMinMs}ms"
+        } else {
+            "${spamIntervalMinMs}-${spamIntervalMaxMs}ms"
+        }
+}
 
 class SettingsStore(private val context: Context) {
 
@@ -61,6 +69,8 @@ class SettingsStore(private val context: Context) {
         val API_MAX_ATTEMPTS = intPreferencesKey("api_max_attempts")
         val SPAM_MAX_SHOTS = intPreferencesKey("spam_max_shots")
         val SPAM_INTERVAL_MS = intPreferencesKey("spam_interval_ms")
+        val SPAM_INTERVAL_MIN_MS = intPreferencesKey("spam_interval_min_ms")
+        val SPAM_INTERVAL_MAX_MS = intPreferencesKey("spam_interval_max_ms")
         val SPAM_RETRY_MAX = intPreferencesKey("spam_retry_max")
         val COMPRESS_PHOTO = booleanPreferencesKey("compress_photo")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
@@ -70,6 +80,11 @@ class SettingsStore(private val context: Context) {
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
+        val legacyInterval = prefs[Keys.SPAM_INTERVAL_MS]
+        val rawMin = prefs[Keys.SPAM_INTERVAL_MIN_MS] ?: legacyInterval ?: 100
+        val rawMax = prefs[Keys.SPAM_INTERVAL_MAX_MS] ?: legacyInterval ?: 300
+        val safeMin = minOf(rawMin.coerceAtLeast(0), rawMax.coerceAtLeast(0))
+        val safeMax = maxOf(rawMin.coerceAtLeast(0), rawMax.coerceAtLeast(0))
         AppSettings(
             isWatcherArmed = prefs[Keys.WATCHER_ARMED] ?: false,
             spamMode = prefs[Keys.SPAM_MODE] ?: false,
@@ -80,10 +95,11 @@ class SettingsStore(private val context: Context) {
             listenWhatsAppBusiness = prefs[Keys.LISTEN_WA_BIZ] ?: true,
             onlyFormsGleLinks = prefs[Keys.ONLY_FORMS_GLE] ?: true,
             linkCooldownSeconds = prefs[Keys.COOLDOWN_SEC] ?: 3,
-            apiMaxAttempts = prefs[Keys.API_MAX_ATTEMPTS] ?: 20,
-            spamMaxShots = prefs[Keys.SPAM_MAX_SHOTS] ?: 20,
-            spamIntervalMs = prefs[Keys.SPAM_INTERVAL_MS] ?: 300,
-            spamNormalRetryMax = prefs[Keys.SPAM_RETRY_MAX] ?: 50,
+            apiMaxAttempts = (prefs[Keys.API_MAX_ATTEMPTS] ?: 20).coerceAtLeast(1),
+            spamMaxShots = (prefs[Keys.SPAM_MAX_SHOTS] ?: 20).coerceAtLeast(1),
+            spamIntervalMinMs = safeMin,
+            spamIntervalMaxMs = safeMax,
+            spamNormalRetryMax = (prefs[Keys.SPAM_RETRY_MAX] ?: 50).coerceAtLeast(1),
             compressPhotoEnabled = prefs[Keys.COMPRESS_PHOTO] ?: true,
             isDarkTheme = prefs[Keys.DARK_THEME] ?: true,
             lastFormUrl = prefs[Keys.LAST_FORM_URL] ?: "",
@@ -128,11 +144,22 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[Keys.COMPRESS_PHOTO] = enabled }
     }
 
-    suspend fun setApiConfig(apiMaxAttempts: Int, spamShots: Int, spamIntervalMs: Int) {
+    suspend fun setApiConfig(
+        apiMaxAttempts: Int,
+        spamShots: Int,
+        spamIntervalMinMs: Int,
+        spamIntervalMaxMs: Int
+    ) {
+        val rawMin = spamIntervalMinMs.coerceAtLeast(0)
+        val rawMax = spamIntervalMaxMs.coerceAtLeast(0)
+        val safeMin = minOf(rawMin, rawMax)
+        val safeMax = maxOf(rawMin, rawMax)
         context.dataStore.edit {
-            it[Keys.API_MAX_ATTEMPTS] = apiMaxAttempts.coerceIn(1, 50)
-            it[Keys.SPAM_MAX_SHOTS] = spamShots.coerceIn(1, 40)
-            it[Keys.SPAM_INTERVAL_MS] = spamIntervalMs.coerceIn(50, 3000)
+            it[Keys.API_MAX_ATTEMPTS] = apiMaxAttempts.coerceAtLeast(1)
+            it[Keys.SPAM_MAX_SHOTS] = spamShots.coerceAtLeast(1)
+            it[Keys.SPAM_INTERVAL_MIN_MS] = safeMin
+            it[Keys.SPAM_INTERVAL_MAX_MS] = safeMax
+            it[Keys.SPAM_INTERVAL_MS] = safeMax
         }
     }
 

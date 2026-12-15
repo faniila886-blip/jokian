@@ -274,7 +274,7 @@ fun HudDashboardScreen(
                                 )
                                 Text(
                                     text = if (settings.spamMode) {
-                                        "AKTIF: ${settings.spamMaxShots}x tembakan / ${settings.spamIntervalMs}ms -> ${settings.spamNormalRetryMax}x retry"
+                                        "AKTIF: ${settings.spamMaxShots}x tembakan / ${settings.spamIntervalLabel} -> ${settings.spamNormalRetryMax}x retry"
                                     } else {
                                         "NONAKTIF: Mode Normal ${settings.apiMaxAttempts}x retry"
                                     },

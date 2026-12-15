@@ -579,7 +579,7 @@ private fun ImGuiBotTab(
                     color = if (settings.spamMode) AmberGold else TextPrimary
                 )
                 Text(
-                    text = if (settings.spamMode) "${settings.spamMaxShots}x/${settings.spamIntervalMs}ms -> ${settings.spamNormalRetryMax}x retry • $waStatusLabel"
+                    text = if (settings.spamMode) "${settings.spamMaxShots}x/${settings.spamIntervalLabel} -> ${settings.spamNormalRetryMax}x retry • $waStatusLabel"
                     else "Normal ${settings.apiMaxAttempts}x retry • $waStatusLabel",
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 9.sp,

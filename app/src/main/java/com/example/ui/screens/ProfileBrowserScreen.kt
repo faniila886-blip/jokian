@@ -118,9 +118,12 @@ fun ProfileBrowserScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
+            webViewRef?.let { wv ->
+                runCatching {
+                    wv.stopLoading()
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.destroy()
+                }
             }
             webViewRef = null
         }
