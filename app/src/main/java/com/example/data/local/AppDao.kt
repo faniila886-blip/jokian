@@ -94,6 +94,12 @@ interface CsvDatasetDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(dataset: CsvDatasetEntity): Long
 
+    @Query("UPDATE csv_datasets SET name = :name, rowCount = :rowCount WHERE id = :id")
+    suspend fun updateMetadata(id: Long, name: String, rowCount: Int)
+
+    @Query("UPDATE csv_datasets SET rowCount = :rowCount WHERE id = :id")
+    suspend fun updateRowCount(id: Long, rowCount: Int)
+
     @Query("DELETE FROM csv_datasets WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -119,10 +125,19 @@ interface CsvRowDao {
     suspend fun count(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(row: CsvRowEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(rows: List<CsvRowEntity>)
+
+    @Update
+    suspend fun update(row: CsvRowEntity)
 
     @Query("UPDATE csv_rows SET status = :status WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String)
+
+    @Query("DELETE FROM csv_rows WHERE id = :id")
+    suspend fun deleteById(id: Long)
 
     @Query("DELETE FROM csv_rows WHERE datasetId = :datasetId")
     suspend fun deleteByDataset(datasetId: Long)

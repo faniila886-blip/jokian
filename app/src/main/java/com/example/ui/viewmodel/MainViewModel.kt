@@ -328,6 +328,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateCsvRow(row: CsvRowEntity) {
+        viewModelScope.launch {
+            repository.updateCsvRow(row)
+            val prof = repository.getEnabledProfiles().firstOrNull { it.hasSapisidAuth() }
+            if (row.fotoKendaraan.isNotBlank()) {
+                coordinator.prewarmPhotoForRow(row, prof)
+            }
+            coordinator.appendLog("OK", "Baris CSV #${row.rowIndex + 1} (${row.nama.ifBlank { row.email }}) diperbarui.")
+        }
+    }
+
+    fun addCsvRow(
+        datasetId: Long,
+        email: String,
+        nama: String,
+        nomor: String,
+        fotoKendaraan: String,
+        status: String = "PENDING"
+    ) {
+        viewModelScope.launch {
+            repository.addCsvRow(
+                datasetId = datasetId,
+                email = email,
+                nama = nama,
+                nomor = nomor,
+                fotoKendaraan = fotoKendaraan,
+                status = status
+            )
+            val prof = repository.getEnabledProfiles().firstOrNull { it.hasSapisidAuth() }
+            if (fotoKendaraan.isNotBlank()) {
+                coordinator.prewarmPhotoForRow(
+                    CsvRowEntity(
+                        datasetId = datasetId,
+                        rowIndex = 0,
+                        email = email.trim(),
+                        nama = nama.trim(),
+                        nomor = nomor.trim(),
+                        fotoKendaraan = fotoKendaraan.trim(),
+                        status = status
+                    ),
+                    prof
+                )
+            }
+            coordinator.appendLog("OK", "Baris baru '${nama.ifBlank { email }}' ditambahkan ke CSV.")
+        }
+    }
+
+    fun deleteCsvRow(row: CsvRowEntity) {
+        viewModelScope.launch {
+            repository.deleteCsvRow(row)
+            val remainingCount = repository.getCsvRowsForDataset(row.datasetId).size
+            if (settings.value.activeCsvDatasetId == row.datasetId &&
+                settings.value.currentCsvIndex >= remainingCount
+            ) {
+                settingsStore.setCurrentCsvIndex((remainingCount - 1).coerceAtLeast(0))
+            }
+            coordinator.appendLog("WARN", "Baris CSV '${row.nama.ifBlank { "#${row.rowIndex + 1}" }}' dihapus.")
+        }
+    }
+
+    fun updateCsvDatasetFromText(
+        dataset: CsvDatasetEntity,
+        newName: String,
+        rawText: String,
+        onResult: (Int) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val count = runCatching {
+                val parsed = CsvParser.parse(rawText, datasetId = dataset.id)
+                if (parsed.isEmpty()) {
+                    coordinator.appendLog("ERR", "Edit CSV '${dataset.name}' gagal: format kosong atau tidak valid.")
+                    0
+                } else {
+                    repository.updateCsvDatasetRaw(dataset.id, newName, parsed)
+                    if (settings.value.activeCsvDatasetId == dataset.id &&
+                        settings.value.currentCsvIndex >= parsed.size
+                    ) {
+                        settingsStore.setCurrentCsvIndex((parsed.size - 1).coerceAtLeast(0))
+                    }
+                    val prof = repository.getEnabledProfiles().firstOrNull { it.hasSapisidAuth() }
+                    coordinator.prewarmPhotoForRow(parsed.first(), prof)
+                    coordinator.appendLog("OK", "CSV '${newName.trim().ifBlank { dataset.name }}' diperbarui (${parsed.size} baris).")
+                    parsed.size
+                }
+            }.getOrElse { err ->
+                coordinator.appendLog("ERR", "Gagal edit CSV '${dataset.name}': ${err.message ?: err.javaClass.simpleName}")
+                0
+            }
+            onResult(count)
+        }
+    }
+
     fun deleteCsvDataset(dataset: CsvDatasetEntity) {
         viewModelScope.launch {
             repository.deleteCsvDataset(dataset.id)

@@ -112,6 +112,74 @@ class VeloRepository(
 
     suspend fun updateCsvRowStatus(id: Long, status: String) = csvRowDao.updateStatus(id, status)
 
+    suspend fun updateCsvRow(row: CsvRowEntity) {
+        csvRowDao.update(row)
+    }
+
+    suspend fun addCsvRow(
+        datasetId: Long,
+        email: String,
+        nama: String,
+        nomor: String,
+        fotoKendaraan: String,
+        status: String = "PENDING"
+    ): Long {
+        val existing = csvRowDao.getByDatasetOnce(datasetId)
+        val newId = csvRowDao.insert(
+            CsvRowEntity(
+                datasetId = datasetId,
+                rowIndex = existing.size,
+                email = email.trim(),
+                nama = nama.trim(),
+                nomor = nomor.trim(),
+                fotoKendaraan = fotoKendaraan.trim(),
+                status = status
+            )
+        )
+        csvDatasetDao.updateRowCount(datasetId, existing.size + 1)
+        return newId
+    }
+
+    suspend fun deleteCsvRow(row: CsvRowEntity) {
+        csvRowDao.deleteById(row.id)
+        val remaining = csvRowDao.getByDatasetOnce(row.datasetId)
+            .sortedBy { it.rowIndex }
+            .mapIndexed { idx, item -> item.copy(rowIndex = idx) }
+        if (remaining.isNotEmpty()) {
+            csvRowDao.insertAll(remaining)
+        }
+        csvDatasetDao.updateRowCount(row.datasetId, remaining.size)
+        val maxIdx = (remaining.size - 1).coerceAtLeast(0)
+        profileDao.getAllOnce().forEach { prof ->
+            if (prof.selectedCsvDatasetId == row.datasetId && prof.selectedCsvRowIndex > maxIdx) {
+                profileDao.updateSelectedCsvRowIndex(prof.id, maxIdx)
+            }
+        }
+    }
+
+    suspend fun updateCsvDatasetRaw(
+        datasetId: Long,
+        newName: String,
+        parsedRows: List<CsvRowEntity>
+    ) {
+        val current = csvDatasetDao.getById(datasetId) ?: return
+        val cleanName = newName.trim().ifBlank { current.name }
+        csvDatasetDao.updateMetadata(datasetId, cleanName, parsedRows.size)
+        csvRowDao.deleteByDataset(datasetId)
+        val taggedRows = parsedRows.mapIndexed { idx, row ->
+            row.copy(id = 0, datasetId = datasetId, rowIndex = idx)
+        }
+        if (taggedRows.isNotEmpty()) {
+            csvRowDao.insertAll(taggedRows)
+        }
+        val maxIdx = (taggedRows.size - 1).coerceAtLeast(0)
+        profileDao.getAllOnce().forEach { prof ->
+            if (prof.selectedCsvDatasetId == datasetId && prof.selectedCsvRowIndex > maxIdx) {
+                profileDao.updateSelectedCsvRowIndex(prof.id, maxIdx)
+            }
+        }
+    }
+
     suspend fun deleteCsvDataset(datasetId: Long) {
         profileDao.clearCsvAssignmentForDataset(datasetId)
         csvRowDao.deleteByDataset(datasetId)

@@ -102,4 +102,29 @@ object CsvParser {
             )
         }
     }
+
+    fun toCsvText(rows: List<CsvRowEntity>): String {
+        val sb = StringBuilder()
+        sb.appendLine("EMAIL,NAMA,NOMOR,FOTO KENDARAAN")
+        rows.sortedBy { it.rowIndex }.forEach { row ->
+            sb.append(escapeCsvField(row.email)).append(',')
+            sb.append(escapeCsvField(row.nama)).append(',')
+            sb.append(escapeCsvField(row.nomor)).append(',')
+            sb.appendLine(escapeCsvField(row.fotoKendaraan))
+        }
+        return sb.toString()
+    }
+
+    private fun escapeCsvField(value: String): String {
+        val trimmed = value.trim()
+        val needsQuotes = trimmed.contains(',') ||
+            trimmed.contains('"') ||
+            trimmed.contains('\n') ||
+            trimmed.contains('\r')
+        return if (needsQuotes) {
+            "\"${trimmed.replace("\"", "\"\"")}\""
+        } else {
+            trimmed
+        }
+    }
 }
