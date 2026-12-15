@@ -359,7 +359,7 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("Strategi Multi-Profile & API v2.2.0", style = MaterialTheme.typography.titleMedium)
+                        Text("Strategi Multi-Profile & API • GForm Joki", style = MaterialTheme.typography.titleMedium)
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

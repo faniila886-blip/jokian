@@ -1,6 +1,6 @@
 {
-  "name": "VeloRunner",
-  "description": "Multi-profile Android Playwright and Violentmonkey runner with WhatsApp link trigger and floating ImGui-style HUD.",
+  "name": "GForm Joki",
+  "description": "GForm Joki by Rich (WA: 085155369470) - Multi-profile Google Form API runner with WhatsApp link trigger and floating ImGui HUD.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

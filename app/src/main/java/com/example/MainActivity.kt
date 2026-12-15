@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,7 +52,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -74,6 +77,7 @@ import com.example.ui.screens.ProfileBrowserScreen
 import com.example.ui.screens.ProfilesScreen
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.VeloRunnerTheme
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -204,10 +208,19 @@ private fun VeloRunnerRoot(
                 if (!isBrowserFullscreen) {
                     TopAppBar(
                         title = {
-                            Text(
-                                text = "VeloRunner",
-                                style = MaterialTheme.typography.titleLarge
-                            )
+                            Column {
+                                Text(
+                                    text = "GForm Joki",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "by Rich • WA: 085155369470",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 11.sp,
+                                    color = ElectricCyan
+                                )
+                            }
                         },
                         actions = {
                             IconButton(
@@ -332,7 +345,7 @@ private fun VeloRunnerRoot(
     if (showExitConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showExitConfirmDialog = false },
-            title = { Text("Keluar dari VeloRunner?") },
+            title = { Text("Keluar dari GForm Joki?") },
             text = {
                 Text("Watcher dan popup ImGui akan dihentikan serta aplikasi ditutup sepenuhnya.")
             },

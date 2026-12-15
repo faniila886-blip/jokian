@@ -315,7 +315,7 @@ fun ImGuiFloatingHud(
                     BotMoodState.IDLE -> ""
                 }
                 Text(
-                    text = "GForm Bot • ${enabledCount}P • ${csvDatasets.size} CSV$titleBadge",
+                    text = "GForm Joki • ${enabledCount}P • ${csvDatasets.size} CSV$titleBadge",
                     fontFamily = SpaceGroteskFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
@@ -347,6 +347,30 @@ fun ImGuiFloatingHud(
             }
 
             HorizontalDivider(thickness = 1.dp, color = ElectricCyan.copy(alpha = 0.35f))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(TerminalPanel)
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "GForm Joki by Rich",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.sp,
+                    color = ElectricCyan
+                )
+                Text(
+                    text = "WA: 085155369470",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 9.sp,
+                    color = NeonEmerald
+                )
+            }
 
             // ImGui Tabs
             val tabs = listOf(

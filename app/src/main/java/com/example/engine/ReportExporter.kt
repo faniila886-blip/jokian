@@ -107,7 +107,7 @@ object ReportExporter {
     ): String {
         val sb = StringBuilder()
         sb.appendLine("================================================================================")
-        sb.appendLine("LOG KEGIATAN DETAIL BOT - GFORM BOT v2.2.0 ANDROID MULTI-PROFILE")
+        sb.appendLine("LOG KEGIATAN DETAIL BOT - GFORM JOKI BY RICH (WA: 085155369470)")
         sb.appendLine("Waktu Generate : ${timeFmt.format(Date())}")
         sb.appendLine("Mode Spam      : ${if (settings.spamMode) "MODE NGENGKEL AKTIF" else "MODE NGENGKEL NONAKTIF"}")
         sb.appendLine("Progress CSV   : ${settings.currentCsvIndex.coerceAtMost(totalRows)}/$totalRows baris")

@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -223,11 +226,11 @@ fun HudDashboardScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = when (effectiveMood) {
-                                        BotMoodState.RUNNING -> "NEMBAK API FORM..."
-                                        BotMoodState.WATCHING -> "WATCHER AKTIF (SINGLE-RUN)"
-                                        BotMoodState.HAPPY -> "MISI SUKSES • BOT BERHENTI"
-                                        BotMoodState.SAD -> "MISI GAGAL • BOT BERHENTI"
-                                        BotMoodState.IDLE -> "GForm Bot v2.2.0 • STANDBY"
+                                        BotMoodState.RUNNING -> "GForm Joki • NEMBAK API FORM..."
+                                        BotMoodState.WATCHING -> "GForm Joki • WATCHER AKTIF"
+                                        BotMoodState.HAPPY -> "GForm Joki • MISI SUKSES"
+                                        BotMoodState.SAD -> "GForm Joki • MISI GAGAL"
+                                        BotMoodState.IDLE -> "GForm Joki • STANDBY"
                                     },
                                     style = MaterialTheme.typography.titleLarge,
                                     color = when (effectiveMood) {
@@ -247,6 +250,42 @@ fun HudDashboardScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = ElectricCyan.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("WA Rich", "085155369470"))
+                                        Toast.makeText(
+                                            context,
+                                            "Nomor WA Rich (085155369470) disalin",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                    .testTag("brand_wa_badge")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalAlignment = Alignment.End
+                                ) {
+                                    Text(
+                                        text = "by Rich",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        color = ElectricCyan
+                                    )
+                                    Text(
+                                        text = "WA: 085155369470",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        color = NeonEmerald
+                                    )
+                                }
                             }
                         }
 
@@ -334,7 +373,7 @@ fun HudDashboardScreen(
                                         } else {
                                             Toast.makeText(
                                                 context,
-                                                "Cari & aktifkan izin overlay untuk VeloRunner, lalu kembali.",
+                                                "Cari & aktifkan izin overlay untuk GForm Joki, lalu kembali.",
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                             settingsReturnLauncher.launch(
@@ -458,7 +497,7 @@ fun HudDashboardScreen(
                             onGrantClick = {
                                 Toast.makeText(
                                     context,
-                                    "Pilih 'Layanan yang didownload' -> aktifkan VeloRunner Deteksi Layar WA.",
+                                    "Pilih 'Layanan yang didownload' -> aktifkan GForm Joki Deteksi Layar WA.",
                                     Toast.LENGTH_LONG
                                 ).show()
                                 settingsReturnLauncher.launch(

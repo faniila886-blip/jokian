@@ -133,7 +133,7 @@ class AutomationCoordinator(
     init {
         appendLog(
             "INFO",
-            "GForm Bot v2.2.0 siap (Single-Run • Multi-Profile API)."
+            "GForm Joki by Rich (WA: 085155369470) siap (Single-Run • Multi-Profile API)."
         )
     }
 

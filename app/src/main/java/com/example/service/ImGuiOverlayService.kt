@@ -183,11 +183,11 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
             app.coordinator.setOverlayRunning(false)
             app.coordinator.appendLog(
                 "ERR",
-                "Izin overlay belum aktif di sistem Android (${t.javaClass.simpleName}). Aktifkan 'Tampilkan di atas aplikasi lain' untuk VeloRunner."
+                "Izin overlay belum aktif di sistem Android (${t.javaClass.simpleName}). Aktifkan 'Tampilkan di atas aplikasi lain' untuk GForm Joki."
             )
             Toast.makeText(
                 this,
-                "Izin overlay ditolak sistem. Aktifkan 'Tampilkan di atas aplikasi lain' untuk VeloRunner.",
+                "Izin overlay ditolak sistem. Aktifkan 'Tampilkan di atas aplikasi lain' untuk GForm Joki.",
                 Toast.LENGTH_LONG
             ).show()
             stopSelf()
@@ -239,8 +239,8 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_bolt)
-            .setContentTitle("VeloRunner ImGui HUD Active")
-            .setContentText("Listening for WhatsApp links & ready for parallel API burst")
+            .setContentTitle("GForm Joki ImGui HUD Active")
+            .setContentText("by Rich (WA: 085155369470) • Siap tangkap link WA")
             .setOngoing(true)
             .setContentIntent(pendingIntent)
             .build()
