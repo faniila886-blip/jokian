@@ -299,8 +299,7 @@ private fun VeloRunnerRoot(
                         HudDashboardScreen(
                             viewModel = viewModel,
                             onNavigateToProfiles = { navigateTop(ProfilesRoute) },
-                            onNavigateToCsv = { navigateTop(CsvConfigRoute) },
-                            onRequestExitApp = { showExitConfirmDialog = true }
+                            onNavigateToCsv = { navigateTop(CsvConfigRoute) }
                         )
                     }
                     composable<ProfilesRoute> {

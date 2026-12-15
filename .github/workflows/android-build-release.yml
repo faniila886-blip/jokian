@@ -54,10 +54,12 @@ jobs:
       - name: Prepare Debug Keystore
         shell: bash
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          fi
-          if [ ! -s debug.keystore ]; then
+          rm -f debug.keystore
+          if [ -s debug.keystore.base64 ]; then
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+            echo "Decoded debug.keystore from debug.keystore.base64"
+          else
+            echo "::warning::debug.keystore.base64 tidak ditemukan! Membuat keystore fallback (install update dari repo lain bisa bentrok)."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -68,12 +70,13 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          keytool -list -keystore debug.keystore -storepass android | grep -E "Alias|SHA1|SHA256" || true
 
       - name: Build Debug APK
         shell: bash
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
-          VER_CODE=$((GITHUB_RUN_NUMBER + 10))
+          VER_CODE=$((100 + GITHUB_RUN_NUMBER))
           VER_NAME="${TAG#v}"
           ./gradlew assembleDebug --no-daemon \
             -PappVersionCode="${VER_CODE}" \
@@ -88,9 +91,9 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             TAG="${{ steps.meta.outputs.tag }}"
-            VER_CODE=$((GITHUB_RUN_NUMBER + 10))
+            VER_CODE=$((100 + GITHUB_RUN_NUMBER))
             VER_NAME="${TAG#v}"
-            echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
+            echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
             export KEYSTORE_PATH="$GITHUB_WORKSPACE/my-upload-key.jks"
             ./gradlew assembleRelease --no-daemon \
               -PappVersionCode="${VER_CODE}" \

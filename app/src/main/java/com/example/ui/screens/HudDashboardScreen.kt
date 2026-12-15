@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TableChart
@@ -99,8 +98,7 @@ import com.example.ui.viewmodel.MainViewModel
 fun HudDashboardScreen(
     viewModel: MainViewModel,
     onNavigateToProfiles: () -> Unit,
-    onNavigateToCsv: () -> Unit,
-    onRequestExitApp: () -> Unit
+    onNavigateToCsv: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -360,19 +358,6 @@ fun HudDashboardScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                        }
-
-                        OutlinedButton(
-                            onClick = onRequestExitApp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("exit_app_dashboard_button"),
-                            border = BorderStroke(1.dp, CoralRed.copy(alpha = 0.6f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralRed)
-                        ) {
-                            Icon(Icons.Default.PowerSettingsNew, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Keluar Aplikasi", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -816,7 +801,9 @@ private fun PermissionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+            .clickable(onClick = onGrantClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -832,22 +819,23 @@ private fun PermissionRow(
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(8.dp))
-        if (granted) {
+        OutlinedButton(
+            onClick = onGrantClick,
+            modifier = Modifier.testTag(testTag),
+            border = BorderStroke(
+                1.dp,
+                if (granted) NeonEmerald.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline
+            ),
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = if (granted) NeonEmerald else MaterialTheme.colorScheme.primary
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        ) {
             Text(
-                text = "AKTIF",
-                fontFamily = JetBrainsMonoFontFamily,
+                text = if (granted) "AKTIF • Buka" else "Aktifkan",
                 fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = NeonEmerald
+                fontWeight = FontWeight.Bold
             )
-        } else {
-            OutlinedButton(
-                onClick = onGrantClick,
-                modifier = Modifier.testTag(testTag),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text("Aktifkan", fontSize = 12.sp)
-            }
         }
     }
 }
@@ -917,7 +905,7 @@ private fun SimulateWhatsAppDialog(
     onSimulate: (sender: String, message: String) -> Unit
 ) {
     var sender by remember { mutableStateOf("Grup Orderan") }
-    var message by remember { mutableStateOf("Gas isi form ini sekarang: https://forms.gle/example123") }
+    var message by remember { mutableStateOf("https://forms.gle/Vdz5zSdeA7GmKWJH7") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
