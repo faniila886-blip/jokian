@@ -14,12 +14,20 @@ object LinkExtractor {
         Pattern.CASE_INSENSITIVE
     )
 
+    private fun isTruncatedByEllipsis(text: String, matchEnd: Int): Boolean {
+        if (matchEnd >= text.length) return false
+        val tail = text.substring(matchEnd)
+        return tail.startsWith("…") || tail.startsWith("...")
+    }
+
     fun extractUrls(text: String?): List<String> {
         if (text.isNullOrBlank()) return emptyList()
         val matcher = GENERIC_URL_PATTERN.matcher(text)
         val results = linkedSetOf<String>()
         while (matcher.find()) {
+            if (isTruncatedByEllipsis(text, matcher.end())) continue
             val raw = matcher.group(1)?.trimEnd('.', ',', ')', ']', ';', '"', '\'') ?: continue
+            if (raw.endsWith("…")) continue
             if (raw.startsWith("http://", ignoreCase = true) ||
                 raw.startsWith("https://", ignoreCase = true)
             ) {
@@ -34,13 +42,19 @@ object LinkExtractor {
         val matcher = FORMS_GLE_PATTERN.matcher(text)
         val results = linkedSetOf<String>()
         while (matcher.find()) {
+            if (isTruncatedByEllipsis(text, matcher.end())) continue
             val matched = matcher.group(0)?.trimEnd('.', ',', ')', ']', ';', '"', '\'') ?: continue
+            if (matched.endsWith("…")) continue
             val normalized = if (matched.startsWith("http://", ignoreCase = true) ||
                 matched.startsWith("https://", ignoreCase = true)
             ) {
                 matched
             } else {
                 "https://$matched"
+            }
+            if (normalized.contains("forms.gle/", ignoreCase = true)) {
+                val slug = normalized.substringAfter("forms.gle/").substringBefore('?').substringBefore('#')
+                if (slug.length < 6) continue
             }
             results.add(normalized)
         }

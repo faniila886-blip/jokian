@@ -99,12 +99,15 @@ private class WaWebJsBridge(
 private val WA_WEB_OBSERVER_JS = """
 (function() {
   if (window.__gformWaWebInstalled) {
-    if (typeof window.__gformWaScanNow === 'function') window.__gformWaScanNow();
+    if (typeof window.__gformWaScanNow === 'function') window.__gformWaScanNow(false);
     return;
   }
   window.__gformWaWebInstalled = true;
 
-  var seenUrls = {};
+  var seenMainUrls = {};
+  var paneFirstSeenAt = 0;
+  var baselinePaneUrls = {};
+  var seenPaneUrls = {};
   var scanTimer = null;
 
   function detectLoginState() {
@@ -146,65 +149,129 @@ private val WA_WEB_OBSERVER_JS = """
     return 'WA Web';
   }
 
-  function reportUrl(rawUrl, sender) {
-    if (!rawUrl || typeof rawUrl !== 'string') return;
-    var url = rawUrl.replace(/[),.;]+$/, '').trim();
-    if (!/^https?:\/\//i.test(url)) return;
-    var now = Date.now();
-    var prev = seenUrls[url] || 0;
-    if (now - prev < 30000) return;
-    seenUrls[url] = now;
-    try {
-      if (window.AndroidWaWeb) {
-        window.AndroidWaWeb.onLinkDetected(url, sender || 'WA Web');
-      }
-    } catch(e) {}
+  function isValidFullUrl(rawUrl, fullText, matchEnd) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    var url = rawUrl.trim();
+    if (url.indexOf('…') !== -1 || url.indexOf('...') !== -1) return false;
+    if (fullText && typeof matchEnd === 'number' && matchEnd < fullText.length) {
+      var tail = fullText.slice(matchEnd);
+      if (tail.indexOf('…') === 0 || tail.indexOf('...') === 0) return false;
+    }
+    return /^https?:\/\//i.test(url);
   }
 
-  function scanWaDom() {
-    detectLoginState();
-    var roots = [];
-    var mainEl = document.querySelector('#main');
-    var paneEl = document.querySelector('#pane-side');
-    if (mainEl) roots.push(mainEl);
-    if (paneEl) roots.push(paneEl);
-    if (roots.length === 0) return;
-
+  function collectUrlsFromRoot(root, isPaneSide) {
+    if (!root) return [];
+    var collected = [];
     var urlRegex = /https?:\/\/[^\s<>"'\)]+/gi;
-    roots.forEach(function(root) {
-      var anchors = root.querySelectorAll('a[href]');
-      for (var i = 0; i < anchors.length; i++) {
-        var href = anchors[i].getAttribute('href') || anchors[i].href || '';
-        if (/^https?:\/\//i.test(href)) {
-          reportUrl(href, extractRowSender(anchors[i]));
+
+    var anchors = root.querySelectorAll('a[href]');
+    for (var i = 0; i < anchors.length; i++) {
+      var href = (anchors[i].getAttribute('href') || anchors[i].href || '').trim();
+      var clean = href.replace(/[),.;]+$/, '');
+      if (isValidFullUrl(clean)) {
+        collected.push({ url: clean, sender: extractRowSender(anchors[i]) });
+      }
+    }
+
+    var selector = isPaneSide
+      ? '[data-testid="cell-frame-secondary"] span[title], [data-testid="cell-frame-secondary"] span[dir="ltr"], [data-testid="cell-frame-secondary"] span[dir="auto"]'
+      : '.selectable-text, [data-testid="msg-container"] span[dir="ltr"], [data-testid="msg-container"] span[dir="auto"]';
+
+    var textNodes = root.querySelectorAll(selector);
+    for (var j = 0; j < textNodes.length; j++) {
+      var node = textNodes[j];
+      var titleVal = isPaneSide ? (node.getAttribute('title') || '') : '';
+      var txt = titleVal || node.innerText || node.textContent || '';
+      if (!txt || txt.indexOf('http') === -1) continue;
+      if (isPaneSide && !titleVal && node.scrollWidth > node.clientWidth + 2) continue;
+
+      urlRegex.lastIndex = 0;
+      var m;
+      while ((m = urlRegex.exec(txt)) !== null) {
+        var raw = m[0].replace(/[),.;]+$/, '');
+        if (isValidFullUrl(raw, txt, urlRegex.lastIndex)) {
+          collected.push({ url: raw, sender: extractRowSender(node) });
         }
       }
-      var textNodes = root.querySelectorAll('.selectable-text, [data-testid="msg-container"], [data-testid="cell-frame-secondary"], span[dir="ltr"], span[dir="auto"]');
-      for (var j = 0; j < textNodes.length; j++) {
-        var txt = textNodes[j].innerText || textNodes[j].textContent || '';
-        if (!txt || txt.indexOf('http') === -1) continue;
-        var matches = txt.match(urlRegex);
-        if (matches) {
-          var sender = extractRowSender(textNodes[j]);
-          for (var k = 0; k < matches.length; k++) {
-            reportUrl(matches[k], sender);
+    }
+    return collected;
+  }
+
+  function isFormCandidate(url) {
+    var low = url.toLowerCase();
+    return low.indexOf('forms.gle/') !== -1 || low.indexOf('docs.google.com/forms/') !== -1;
+  }
+
+  function reportCandidate(item, mapRef) {
+    var now = Date.now();
+    var prev = mapRef[item.url] || 0;
+    if (now - prev < 30000) return false;
+    mapRef[item.url] = now;
+    try {
+      if (window.AndroidWaWeb) {
+        window.AndroidWaWeb.onLinkDetected(item.url, item.sender || 'WA Web');
+      }
+    } catch(e) {}
+    return true;
+  }
+
+  function scanWaDom(allowExistingMain) {
+    var loggedIn = detectLoginState();
+    if (!loggedIn) return;
+
+    var mainEl = document.querySelector('#main');
+    if (mainEl) {
+      var mainItems = collectUrlsFromRoot(mainEl, false);
+      var formMain = mainItems.filter(function(it) { return isFormCandidate(it.url); });
+      var listToUse = formMain.length > 0 ? formMain : mainItems;
+      if (listToUse.length > 0) {
+        var newest = listToUse[listToUse.length - 1];
+        if (allowExistingMain || !seenMainUrls[newest.url]) {
+          reportCandidate(newest, seenMainUrls);
+        }
+      }
+    }
+
+    var paneEl = document.querySelector('#pane-side');
+    if (paneEl) {
+      var chatRows = paneEl.querySelectorAll('[role="listitem"], [data-testid="cell-frame-container"]');
+      if (chatRows.length > 0 && paneFirstSeenAt === 0) {
+        paneFirstSeenAt = Date.now();
+      }
+      var paneItems = collectUrlsFromRoot(paneEl, true);
+      if (paneFirstSeenAt === 0 || (Date.now() - paneFirstSeenAt) < 2500) {
+        for (var i = 0; i < paneItems.length; i++) {
+          baselinePaneUrls[paneItems[i].url] = true;
+        }
+      } else {
+        for (var j = paneItems.length - 1; j >= 0; j--) {
+          var item = paneItems[j];
+          if (baselinePaneUrls[item.url]) continue;
+          baselinePaneUrls[item.url] = true;
+          if (isFormCandidate(item.url)) {
+            reportCandidate(item, seenPaneUrls);
+            break;
           }
         }
       }
-    });
+    }
   }
 
   window.__gformWaScanNow = scanWaDom;
   window.__gformWaClearAndScan = function() {
-    seenUrls = {};
-    scanWaDom();
+    seenMainUrls = {};
+    // Keep baselinePaneUrls for old chat list items so pressing Mulai Watcher on HUD/ImGui
+    // never fires stale/old links from unopened chats, while still catching active open #main chat
+    // or any NEW message arriving in #pane-side.
+    scanWaDom(true);
   };
 
   function scheduleScan() {
     if (scanTimer) return;
     scanTimer = setTimeout(function() {
       scanTimer = null;
-      scanWaDom();
+      scanWaDom(false);
     }, 60);
   }
 
@@ -217,8 +284,8 @@ private val WA_WEB_OBSERVER_JS = """
     }
   } catch(e) {}
 
-  setInterval(scanWaDom, 1200);
-  scanWaDom();
+  setInterval(function() { scanWaDom(false); }, 1200);
+  scanWaDom(false);
 })();
 """.trimIndent()
 
@@ -508,6 +575,15 @@ fun WaWebScreen(
                         webViewRef = this
                         loadUrl(WHATSAPP_WEB_URL)
                     }
+                },
+                update = { wv ->
+                    val desiredVis = if (isVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
+                    if (wv.visibility != desiredVis) {
+                        wv.visibility = desiredVis
+                    }
+                    wv.isFocusable = isVisible
+                    wv.isFocusableInTouchMode = isVisible
+                    wv.isClickable = isVisible
                 }
             )
         }
