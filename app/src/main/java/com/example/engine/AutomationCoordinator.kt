@@ -7,6 +7,7 @@ import com.example.data.model.CsvRowEntity
 import com.example.data.repository.MultiProfileRowMode
 import com.example.data.repository.SettingsStore
 import com.example.data.repository.VeloRepository
+import com.example.data.repository.WaLinkSourceMode
 import com.example.service.PermissionHelper
 import com.example.service.WhatsAppScreenWatcherService
 import kotlinx.coroutines.CancellationException
@@ -102,6 +103,15 @@ class AutomationCoordinator(
     private val _isWaAccessibilityConnected = MutableStateFlow(false)
     val isWaAccessibilityConnected: StateFlow<Boolean> = _isWaAccessibilityConnected.asStateFlow()
 
+    private val _isWaWebConnected = MutableStateFlow(false)
+    val isWaWebConnected: StateFlow<Boolean> = _isWaWebConnected.asStateFlow()
+
+    private val _waWebStatusDetail = MutableStateFlow("Belum dibuka")
+    val waWebStatusDetail: StateFlow<String> = _waWebStatusDetail.asStateFlow()
+
+    private val _waWebScanResetSignal = MutableStateFlow(0L)
+    val waWebScanResetSignal: StateFlow<Long> = _waWebScanResetSignal.asStateFlow()
+
     private val _isBurstRunning = MutableStateFlow(false)
     val isBurstRunning: StateFlow<Boolean> = _isBurstRunning.asStateFlow()
 
@@ -173,6 +183,27 @@ class AutomationCoordinator(
                 if (connected) "Deteksi Layar Chat WA (Aksesibilitas) aktif." else "Deteksi Layar Chat WA terputus."
             )
         }
+    }
+
+    fun updateWaWebStatus(connected: Boolean, detail: String) {
+        val changed = _isWaWebConnected.value != connected
+        _isWaWebConnected.value = connected
+        _waWebStatusDetail.value = detail
+        if (changed) {
+            appendLog(
+                if (connected) "OK" else "INFO",
+                if (connected) "WA Web terhubung & memantau link chat." else "WA Web menunggu login ($detail)."
+            )
+        }
+        if (connected) {
+            scope.launch(Dispatchers.IO) {
+                settingsStore.setWaWebWasLoggedIn(true)
+            }
+        }
+    }
+
+    fun requestWaWebImmediateScan() {
+        _waWebScanResetSignal.value = System.currentTimeMillis()
     }
 
     fun appendLog(level: String, message: String) {
@@ -283,6 +314,7 @@ class AutomationCoordinator(
             // Clear dedup caches on every fresh Single-Run start so even an already-open link works cleanly
             recentLinkTimestamps.clear()
             WhatsAppScreenWatcherService.clearArmedCache()
+            requestWaWebImmediateScan()
             settingsStore.clearLastHrefMatched()
 
             val settings = settingsStore.settingsFlow.first()
@@ -294,16 +326,30 @@ class AutomationCoordinator(
 
             val notifReady = _isWaListenerConnected.value || PermissionHelper.isNotificationListenerEnabled(context)
             val screenReady = _isWaAccessibilityConnected.value || PermissionHelper.isAccessibilityServiceEnabled(context)
-            val sourceDesc = "Notif=${if (notifReady) "ON" else "OFF"}, Layar=${if (screenReady) "ON" else "OFF"}"
+            val webReady = _isWaWebConnected.value
+            val sourceMode = settings.resolvedLinkSource
+            val sourceDesc = when (sourceMode) {
+                WaLinkSourceMode.WA_WEB -> "Sumber=WA Web (${if (webReady) "ONLINE" else "BELUM LOGIN"})"
+                WaLinkSourceMode.WA_ANDROID -> "Sumber=WA HP (Notif=${if (notifReady) "ON" else "OFF"}, Layar=${if (screenReady) "ON" else "OFF"})"
+                WaLinkSourceMode.BOTH -> "Sumber=Keduanya (Web=${if (webReady) "ON" else "OFF"}, HP=${if (notifReady || screenReady) "ON" else "OFF"})"
+            }
             val summary = assignments.joinToString(", ") {
                 "${it.profile.name}→${it.dataset.name}#${it.row.rowIndex + 1}"
             }
             appendLog(
                 "OK",
-                "Watcher AKTIF Single-Run (${assignments.size} profile serentak | ${if (settings.spamMode) "MODE NGENGKEL" else "NORMAL ${settings.apiMaxAttempts}x"} | $sourceDesc): $summary. Menunggu link forms.gle/ dari WA..."
+                "Watcher AKTIF Single-Run (${assignments.size} profile serentak | ${if (settings.spamMode) "MODE NGENGKEL" else "NORMAL ${settings.apiMaxAttempts}x"} | $sourceDesc): $summary. Menunggu link forms.gle/..."
             )
-            if (!notifReady && !screenReady) {
-                appendLog("WARN", "Izin Pantau Notif WA & Layar Chat WA belum aktif! Aktifkan salah satu agar link tertangkap.")
+            when (sourceMode) {
+                WaLinkSourceMode.WA_WEB -> if (!webReady) {
+                    appendLog("WARN", "Mode WA Web dipilih, tetapi WA Web belum login/dibuka. Buka tab WA Web untuk login dulu.")
+                }
+                WaLinkSourceMode.WA_ANDROID -> if (!notifReady && !screenReady) {
+                    appendLog("WARN", "Izin Pantau Notif WA & Layar Chat WA belum aktif! Aktifkan salah satu agar link tertangkap.")
+                }
+                WaLinkSourceMode.BOTH -> if (!webReady && !notifReady && !screenReady) {
+                    appendLog("WARN", "WA Web & izin WA Android belum aktif! Aktifkan minimal salah satunya.")
+                }
             }
 
             // Prewarm photos for all assigned profile rows concurrently
@@ -314,7 +360,9 @@ class AutomationCoordinator(
             }
 
             // If WA chat screen is already open behind the floating ImGui HUD, catch it immediately
-            WhatsAppScreenWatcherService.triggerImmediateScan()
+            if (settings.usesWaAndroidSource) {
+                WhatsAppScreenWatcherService.triggerImmediateScan()
+            }
         }
     }
 
@@ -353,6 +401,14 @@ class AutomationCoordinator(
     fun onWhatsAppLinkCaptured(url: String, sender: String, source: String) {
         scope.launch(Dispatchers.IO) {
             val settings = settingsStore.settingsFlow.first()
+            val isWebSource = source == "WA_WEB"
+            val isAndroidSource = source == "WHATSAPP" ||
+                source == "WA_BIZ" ||
+                source == "WA_LAYAR" ||
+                source == "WA_LAYAR_BIZ"
+            if (isWebSource && !settings.usesWaWebSource) return@launch
+            if (isAndroidSource && !settings.usesWaAndroidSource) return@launch
+
             val now = System.currentTimeMillis()
             val cooldownMs = settings.linkCooldownSeconds * 1000L
 

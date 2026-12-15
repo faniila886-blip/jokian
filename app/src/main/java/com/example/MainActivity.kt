@@ -6,6 +6,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,9 +16,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
@@ -24,6 +28,7 @@ import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.TableChart
@@ -50,11 +55,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -70,11 +77,13 @@ import com.example.ui.navigation.HudRoute
 import com.example.ui.navigation.LogsRoute
 import com.example.ui.navigation.ProfileBrowserRoute
 import com.example.ui.navigation.ProfilesRoute
+import com.example.ui.navigation.WaWebRoute
 import com.example.ui.screens.CsvConfigScreen
 import com.example.ui.screens.HudDashboardScreen
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.ProfileBrowserScreen
 import com.example.ui.screens.ProfilesScreen
+import com.example.ui.screens.WaWebScreen
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -171,7 +180,9 @@ private fun VeloRunnerRoot(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = backStackEntry?.destination
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     var showExitConfirmDialog by remember { mutableStateOf(false) }
+    var waWebBootstrapped by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingProfileId) {
         if (pendingProfileId != null && pendingProfileId > 0L) {
@@ -180,8 +191,16 @@ private fun VeloRunnerRoot(
         }
     }
 
+    val isWaWebTab = currentDest?.hasRoute<WaWebRoute>() == true
+    LaunchedEffect(isWaWebTab, settings.usesWaWebSource, settings.waWebWasLoggedIn) {
+        if (isWaWebTab || (settings.usesWaWebSource && settings.waWebWasLoggedIn)) {
+            waWebBootstrapped = true
+        }
+    }
+
     val topDestinations = listOf(
         TopDestination(HudRoute, "HUD", Icons.Filled.Bolt, Icons.Outlined.Bolt, "nav_hud"),
+        TopDestination(WaWebRoute, "WA Web", Icons.Filled.Chat, Icons.Outlined.Chat, "nav_wa_web"),
         TopDestination(ProfilesRoute, "Akun", Icons.Filled.People, Icons.Outlined.People, "nav_profiles"),
         TopDestination(CsvConfigRoute, "CSV", Icons.Filled.TableChart, Icons.Outlined.TableChart, "nav_csv"),
         TopDestination(LogsRoute, "Laporan", Icons.Filled.History, Icons.Outlined.History, "nav_logs")
@@ -303,38 +322,65 @@ private fun VeloRunnerRoot(
                     }
                 }
 
-                NavHost(
-                    navController = navController,
-                    startDestination = HudRoute,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    composable<HudRoute> {
-                        HudDashboardScreen(
-                            viewModel = viewModel,
-                            onNavigateToProfiles = { navigateTop(ProfilesRoute) },
-                            onNavigateToCsv = { navigateTop(CsvConfigRoute) }
-                        )
+                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = HudRoute,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .zIndex(if (isWaWebTab) 0f else 1f)
+                    ) {
+                        composable<HudRoute> {
+                            HudDashboardScreen(
+                                viewModel = viewModel,
+                                onNavigateToProfiles = { navigateTop(ProfilesRoute) },
+                                onNavigateToCsv = { navigateTop(CsvConfigRoute) },
+                                onNavigateToWaWeb = { navigateTop(WaWebRoute) }
+                            )
+                        }
+                        composable<WaWebRoute> {
+                            Box(modifier = Modifier.fillMaxSize())
+                        }
+                        composable<ProfilesRoute> {
+                            ProfilesScreen(
+                                viewModel = viewModel,
+                                onOpenProfileBrowser = { profileId ->
+                                    navController.navigate(ProfileBrowserRoute(profileId))
+                                }
+                            )
+                        }
+                        composable<CsvConfigRoute> {
+                            CsvConfigScreen(viewModel = viewModel)
+                        }
+                        composable<LogsRoute> {
+                            LogsScreen(viewModel = viewModel)
+                        }
+                        composable<ProfileBrowserRoute> { backStack ->
+                            val args = backStack.toRoute<ProfileBrowserRoute>()
+                            ProfileBrowserScreen(
+                                profileId = args.profileId,
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
                     }
-                    composable<ProfilesRoute> {
-                        ProfilesScreen(
+
+                    if (waWebBootstrapped && !isBrowserFullscreen) {
+                        WaWebScreen(
+                            isVisible = isWaWebTab,
                             viewModel = viewModel,
-                            onOpenProfileBrowser = { profileId ->
-                                navController.navigate(ProfileBrowserRoute(profileId))
+                            onBackToHud = { navigateTop(HudRoute) },
+                            modifier = if (isWaWebTab) {
+                                Modifier
+                                    .fillMaxSize()
+                                    .zIndex(2f)
+                            } else {
+                                Modifier
+                                    .size(1.dp)
+                                    .alpha(0f)
+                                    .zIndex(-1f)
                             }
-                        )
-                    }
-                    composable<CsvConfigRoute> {
-                        CsvConfigScreen(viewModel = viewModel)
-                    }
-                    composable<LogsRoute> {
-                        LogsScreen(viewModel = viewModel)
-                    }
-                    composable<ProfileBrowserRoute> { backStack ->
-                        val args = backStack.toRoute<ProfileBrowserRoute>()
-                        ProfileBrowserScreen(
-                            profileId = args.profileId,
-                            viewModel = viewModel,
-                            onBack = { navController.popBackStack() }
                         )
                     }
                 }

@@ -91,6 +91,7 @@ import com.example.data.model.BrowserProfile
 import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import com.example.data.repository.AppSettings
+import com.example.data.repository.WaLinkSourceMode
 import com.example.engine.AutomationCoordinator
 import com.example.engine.BotMoodState
 import com.example.engine.ConsoleLine
@@ -135,6 +136,7 @@ fun ImGuiFloatingHud(
     val lastLink by coordinator.lastCaughtLink.collectAsStateWithLifecycle()
     val isWaConnected by coordinator.isWaListenerConnected.collectAsStateWithLifecycle()
     val isWaAccessibilityConnected by coordinator.isWaAccessibilityConnected.collectAsStateWithLifecycle()
+    val isWaWebConnected by coordinator.isWaWebConnected.collectAsStateWithLifecycle()
     val isBurstRunning by coordinator.isBurstRunning.collectAsStateWithLifecycle()
     val botMoodState by coordinator.botMoodState.collectAsStateWithLifecycle()
     val lastMissionSummary by coordinator.lastMissionSummary.collectAsStateWithLifecycle()
@@ -425,40 +427,62 @@ fun ImGuiFloatingHud(
                     .padding(8.dp)
             ) {
                 when (selectedTab) {
-                    0 -> ImGuiBotTab(
-                        settings = settings,
-                        moodState = effectiveMood,
-                        missionSummary = lastMissionSummary,
-                        isWaReady = isWaConnected || isWaAccessibilityConnected,
-                        waStatusLabel = when {
-                            isWaConnected && isWaAccessibilityConnected -> "WA Notif+Layar"
-                            isWaAccessibilityConnected -> "WA Layar Ready"
-                            isWaConnected -> "WA Notif Ready"
-                            else -> "WA Offline"
-                        },
-                        isBurstRunning = isBurstRunning,
-                        globalDataset = globalDataset,
-                        activeRow = activeRow,
-                        totalRows = globalRows.size,
-                        csvDatasets = csvDatasets,
-                        profiles = profiles,
-                        profileStates = profileStates,
-                        lastLink = lastLink?.url ?: settings.lastFormUrl,
-                        manualUrl = manualUrl,
-                        onManualUrlChange = { manualUrl = it },
-                        onFocusChanged = onRequestFocusable,
-                        onToggleSpamMode = { spam ->
-                            scope.launch { coordinator.settingsStore.setSpamMode(spam) }
-                        },
-                        onStartWatcher = { coordinator.startWatcher() },
-                        onStopWatcher = { coordinator.stopWatcher() },
-                        onFireManual = {
-                            focusManager.clearFocus()
-                            onRequestFocusable(false)
-                            coordinator.fireManualLink(manualUrl, "IMGUI_HUD")
-                        },
-                        onExitApp = onExitApp
-                    )
+                    0 -> {
+                        val waHpReady = isWaConnected || isWaAccessibilityConnected
+                        val activeSourceReady = when (settings.resolvedLinkSource) {
+                            WaLinkSourceMode.WA_WEB -> isWaWebConnected
+                            WaLinkSourceMode.WA_ANDROID -> waHpReady
+                            WaLinkSourceMode.BOTH -> isWaWebConnected || waHpReady
+                        }
+                        val statusText = when (settings.resolvedLinkSource) {
+                            WaLinkSourceMode.WA_WEB -> if (isWaWebConnected) "WA Web Online" else "WA Web Belum Login"
+                            WaLinkSourceMode.WA_ANDROID -> when {
+                                isWaConnected && isWaAccessibilityConnected -> "WA Notif+Layar"
+                                isWaAccessibilityConnected -> "WA Layar Ready"
+                                isWaConnected -> "WA Notif Ready"
+                                else -> "WA HP Offline"
+                            }
+                            WaLinkSourceMode.BOTH -> "Web:${if (isWaWebConnected) "ON" else "OFF"} HP:${if (waHpReady) "ON" else "OFF"}"
+                        }
+                        ImGuiBotTab(
+                            settings = settings,
+                            moodState = effectiveMood,
+                            missionSummary = lastMissionSummary,
+                            isWaReady = activeSourceReady,
+                            waStatusLabel = statusText,
+                            isBurstRunning = isBurstRunning,
+                            globalDataset = globalDataset,
+                            activeRow = activeRow,
+                            totalRows = globalRows.size,
+                            csvDatasets = csvDatasets,
+                            profiles = profiles,
+                            profileStates = profileStates,
+                            lastLink = lastLink?.url ?: settings.lastFormUrl,
+                            manualUrl = manualUrl,
+                            onManualUrlChange = { manualUrl = it },
+                            onFocusChanged = onRequestFocusable,
+                            onToggleSpamMode = { spam ->
+                                scope.launch { coordinator.settingsStore.setSpamMode(spam) }
+                            },
+                            onChangeSourceMode = { mode ->
+                                scope.launch {
+                                    coordinator.settingsStore.setWaLinkSourceMode(mode)
+                                    coordinator.appendLog("INFO", "Sumber link HUD diubah ke ${mode.label}.")
+                                    if (mode != WaLinkSourceMode.WA_ANDROID) {
+                                        coordinator.requestWaWebImmediateScan()
+                                    }
+                                }
+                            },
+                            onStartWatcher = { coordinator.startWatcher() },
+                            onStopWatcher = { coordinator.stopWatcher() },
+                            onFireManual = {
+                                focusManager.clearFocus()
+                                onRequestFocusable(false)
+                                coordinator.fireManualLink(manualUrl, "IMGUI_HUD")
+                            },
+                            onExitApp = onExitApp
+                        )
+                    }
 
                     1 -> ImGuiAccountsTab(
                         profiles = profiles,
@@ -540,6 +564,7 @@ private fun ImGuiBotTab(
     onManualUrlChange: (String) -> Unit,
     onFocusChanged: (Boolean) -> Unit,
     onToggleSpamMode: (Boolean) -> Unit,
+    onChangeSourceMode: (WaLinkSourceMode) -> Unit,
     onStartWatcher: () -> Unit,
     onStopWatcher: () -> Unit,
     onFireManual: () -> Unit,
@@ -577,6 +602,39 @@ private fun ImGuiBotTab(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+            }
+        }
+
+        // Source Selector Strip: WA HP / WA Web / Semua
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            WaLinkSourceMode.entries.forEach { mode ->
+                val selected = settings.resolvedLinkSource == mode
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (selected) ElectricCyan.copy(alpha = 0.2f) else TerminalCard)
+                        .border(
+                            1.dp,
+                            if (selected) ElectricCyan else TerminalBorder,
+                            RoundedCornerShape(4.dp)
+                        )
+                        .clickable { onChangeSourceMode(mode) }
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = mode.shortLabel,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) ElectricCyan else TextSecondary,
+                        maxLines = 1
+                    )
                 }
             }
         }

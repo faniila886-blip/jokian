@@ -14,6 +14,7 @@ import com.example.data.model.BrowserProfile
 import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import com.example.data.repository.AppSettings
+import com.example.data.repository.WaLinkSourceMode
 import com.example.engine.BotMoodState
 import com.example.engine.CaughtLinkEvent
 import com.example.engine.ConsoleLine
@@ -68,6 +69,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isOverlayRunning: StateFlow<Boolean> = coordinator.isOverlayRunning
     val isWaListenerConnected: StateFlow<Boolean> = coordinator.isWaListenerConnected
     val isWaAccessibilityConnected: StateFlow<Boolean> = coordinator.isWaAccessibilityConnected
+    val isWaWebConnected: StateFlow<Boolean> = coordinator.isWaWebConnected
+    val waWebStatusDetail: StateFlow<String> = coordinator.waWebStatusDetail
+    val waWebScanResetSignal: StateFlow<Long> = coordinator.waWebScanResetSignal
     val isBurstRunning: StateFlow<Boolean> = coordinator.isBurstRunning
     val botMoodState: StateFlow<BotMoodState> = coordinator.botMoodState
     val lastMissionSummary: StateFlow<String> = coordinator.lastMissionSummary
@@ -234,6 +238,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             rows.getOrNull(rowIndex)?.let { row ->
                 if (prof.hasSapisidAuth()) coordinator.prewarmPhotoForRow(row, prof)
             }
+        }
+    }
+
+    fun setWaLinkSourceMode(mode: WaLinkSourceMode) {
+        viewModelScope.launch {
+            settingsStore.setWaLinkSourceMode(mode)
+            coordinator.appendLog("INFO", "Sumber tangkap link WA diubah ke: ${mode.label}.")
+            if (mode == WaLinkSourceMode.WA_WEB || mode == WaLinkSourceMode.BOTH) {
+                coordinator.requestWaWebImmediateScan()
+            }
+        }
+    }
+
+    fun updateWaWebStatus(connected: Boolean, detail: String) {
+        coordinator.updateWaWebStatus(connected, detail)
+    }
+
+    fun onWaWebLinkCaptured(rawUrl: String, sender: String) {
+        val currentSettings = settings.value
+        val urls = if (currentSettings.onlyFormsGleLinks) {
+            LinkExtractor.extractGoogleFormLinks(rawUrl)
+        } else {
+            LinkExtractor.extractUrls(rawUrl)
+        }
+        urls.forEach { cleanUrl ->
+            coordinator.onWhatsAppLinkCaptured(
+                url = cleanUrl,
+                sender = sender.ifBlank { "WA Web" },
+                source = "WA_WEB"
+            )
         }
     }
 

@@ -42,6 +42,7 @@ class WhatsAppLinkListenerService : NotificationListenerService() {
         }
         coordinator.scope.launch {
             val settings = coordinator.settingsStore.settingsFlow.first()
+            if (!settings.usesWaAndroidSource) return@launch
             if (pkg == PKG_WHATSAPP && !settings.listenWhatsApp) return@launch
             if (pkg == PKG_WHATSAPP_BUSINESS && !settings.listenWhatsAppBusiness) return@launch
 

@@ -177,4 +177,78 @@ object ProfileWebViewHelper {
             cm.flush()
         }
     }
+
+    private const val WA_WEB_PROFILE_KEY = "wa_web_session"
+    private const val WA_WEB_DESKTOP_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun configureWebViewForWaWeb(webView: WebView): CookieManager? {
+        var cm: CookieManager? = null
+        if (isMultiProfileSupported()) {
+            cm = runOnMainSync {
+                val prof = ProfileStore.getInstance().getOrCreateProfile(WA_WEB_PROFILE_KEY)
+                WebViewCompat.setProfile(webView, WA_WEB_PROFILE_KEY)
+                prof.cookieManager
+            }
+        }
+        if (cm == null) {
+            cm = runCatching { CookieManager.getInstance() }.getOrNull()
+        }
+        if (cm != null) {
+            runCatching {
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(webView, true)
+            }
+        }
+        runCatching {
+            webView.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                javaScriptCanOpenWindowsAutomatically = true
+                setSupportMultipleWindows(false)
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                setSupportZoom(true)
+                builtInZoomControls = true
+                displayZoomControls = false
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                cacheMode = WebSettings.LOAD_DEFAULT
+                userAgentString = WA_WEB_DESKTOP_UA
+            }
+        }
+        return cm
+    }
+
+    fun clearWaWebSession(webView: WebView?) {
+        if (isMultiProfileSupported()) {
+            runOnMainSync {
+                val profCm = ProfileStore.getInstance()
+                    .getOrCreateProfile(WA_WEB_PROFILE_KEY)
+                    .cookieManager
+                profCm.removeAllCookies(null)
+                profCm.flush()
+            }
+        }
+        webView?.evaluateJavascript(
+            """
+            (function() {
+                try { localStorage.clear(); } catch(e) {}
+                try { sessionStorage.clear(); } catch(e) {}
+                try {
+                    if (indexedDB && indexedDB.databases) {
+                        indexedDB.databases().then(function(dbs) {
+                            dbs.forEach(function(d) {
+                                if (d && d.name) indexedDB.deleteDatabase(d.name);
+                            });
+                        });
+                    }
+                } catch(e) {}
+            })();
+            """.trimIndent(),
+            null
+        )
+    }
 }

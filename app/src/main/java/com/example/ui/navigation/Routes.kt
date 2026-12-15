@@ -6,6 +6,9 @@ import kotlinx.serialization.Serializable
 object HudRoute
 
 @Serializable
+object WaWebRoute
+
+@Serializable
 object ProfilesRoute
 
 @Serializable

@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Layers
@@ -82,6 +83,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.BrowserProfile
+import com.example.data.repository.WaLinkSourceMode
 import com.example.engine.BotMoodState
 import com.example.engine.ProfileRunState
 import com.example.engine.RunPhase
@@ -101,7 +103,8 @@ import com.example.ui.viewmodel.MainViewModel
 fun HudDashboardScreen(
     viewModel: MainViewModel,
     onNavigateToProfiles: () -> Unit,
-    onNavigateToCsv: () -> Unit
+    onNavigateToCsv: () -> Unit,
+    onNavigateToWaWeb: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -114,6 +117,8 @@ fun HudDashboardScreen(
     val isOverlayRunning by viewModel.isOverlayRunning.collectAsStateWithLifecycle()
     val isWaConnected by viewModel.isWaListenerConnected.collectAsStateWithLifecycle()
     val isWaAccessibilityConnected by viewModel.isWaAccessibilityConnected.collectAsStateWithLifecycle()
+    val isWaWebConnected by viewModel.isWaWebConnected.collectAsStateWithLifecycle()
+    val waWebStatusDetail by viewModel.waWebStatusDetail.collectAsStateWithLifecycle()
     val isBurstRunning by viewModel.isBurstRunning.collectAsStateWithLifecycle()
     val botMoodState by viewModel.botMoodState.collectAsStateWithLifecycle()
     val lastMissionSummary by viewModel.lastMissionSummary.collectAsStateWithLifecycle()
@@ -404,7 +409,12 @@ fun HudDashboardScreen(
 
             // 2. Permissions Setup Card
             item {
-                val waSourceReady = permissions.isWaNotificationAccessEnabled || permissions.isWaAccessibilityEnabled
+                val waAndroidSourceReady = permissions.isWaNotificationAccessEnabled || permissions.isWaAccessibilityEnabled
+                val waSourceReady = when (settings.resolvedLinkSource) {
+                    WaLinkSourceMode.WA_WEB -> isWaWebConnected
+                    WaLinkSourceMode.WA_ANDROID -> waAndroidSourceReady
+                    WaLinkSourceMode.BOTH -> waAndroidSourceReady || isWaWebConnected
+                }
                 val allReady = permissions.canDrawOverlays &&
                     waSourceReady &&
                     permissions.hasPostNotifications
@@ -430,6 +440,18 @@ fun HudDashboardScreen(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (allReady) NeonEmerald else AmberGold
+                            )
+                        }
+                        if (settings.resolvedLinkSource == WaLinkSourceMode.WA_WEB) {
+                            Text(
+                                text = if (isWaWebConnected) {
+                                    "Mode WA Web aktif — izin Notif & Layar WA HP tidak wajib (hanya perlu Overlay jika pakai Popup ImGui)."
+                                } else {
+                                    "Mode WA Web dipilih — login WhatsApp Web di tab WA Web untuk mulai menangkap link."
+                                },
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                color = if (isWaWebConnected) NeonEmerald else ElectricCyan
                             )
                         }
 
@@ -597,28 +619,102 @@ fun HudDashboardScreen(
                             )
                         }
 
+                        // Sumber Tangkap Link Selector: WA Android vs WA Web vs Keduanya
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Sumber Tangkap Link WA",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                WaLinkSourceMode.entries.forEach { mode ->
+                                    val selected = settings.resolvedLinkSource == mode
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { viewModel.setWaLinkSourceMode(mode) },
+                                        label = {
+                                            Text(
+                                                text = mode.label,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("source_mode_${mode.name.lowercase()}"),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = ElectricCyan.copy(alpha = 0.2f),
+                                            selectedLabelColor = ElectricCyan
+                                        )
+                                    )
+                                }
+                            }
+                            Text(
+                                text = settings.resolvedLinkSource.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (isWaWebConnected) "WA Web: ONLINE ($waWebStatusDetail)"
+                                    else "WA Web: $waWebStatusDetail",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = if (isWaWebConnected) NeonEmerald else AmberGold,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                OutlinedButton(
+                                    onClick = onNavigateToWaWeb,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("open_wa_web_shortcut_btn")
+                                ) {
+                                    Icon(Icons.Default.Chat, null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (isWaWebConnected) "Buka WA Web" else "Login WA Web", fontSize = 11.sp)
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            FilterChip(
-                                selected = settings.listenWhatsApp,
-                                onClick = { viewModel.setListenWhatsApp(!settings.listenWhatsApp) },
-                                label = { Text("WhatsApp") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = NeonEmerald.copy(alpha = 0.2f),
-                                    selectedLabelColor = NeonEmerald
+                            if (settings.usesWaAndroidSource) {
+                                FilterChip(
+                                    selected = settings.listenWhatsApp,
+                                    onClick = { viewModel.setListenWhatsApp(!settings.listenWhatsApp) },
+                                    label = { Text("WhatsApp") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = NeonEmerald.copy(alpha = 0.2f),
+                                        selectedLabelColor = NeonEmerald
+                                    )
                                 )
-                            )
-                            FilterChip(
-                                selected = settings.listenWhatsAppBusiness,
-                                onClick = { viewModel.setListenWhatsAppBusiness(!settings.listenWhatsAppBusiness) },
-                                label = { Text("WA Business") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = NeonEmerald.copy(alpha = 0.2f),
-                                    selectedLabelColor = NeonEmerald
+                                FilterChip(
+                                    selected = settings.listenWhatsAppBusiness,
+                                    onClick = { viewModel.setListenWhatsAppBusiness(!settings.listenWhatsAppBusiness) },
+                                    label = { Text("WA Business") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = NeonEmerald.copy(alpha = 0.2f),
+                                        selectedLabelColor = NeonEmerald
+                                    )
                                 )
-                            )
+                            }
                             OutlinedButton(
                                 onClick = { showSimulateWaDialog = true },
                                 modifier = Modifier.testTag("simulate_wa_button")

@@ -115,6 +115,7 @@ class WhatsAppScreenWatcherService : AccessibilityService() {
     ) {
         val coordinator = app?.coordinator ?: return
         val settings = coordinator.settingsStore.settingsFlow.first()
+        if (!settings.usesWaAndroidSource) return
 
         // Collect all interactive WA windows (essential when ImGui floating popup is on top!)
         val candidateRoots = mutableListOf<Pair<String, AccessibilityNodeInfo>>()

@@ -25,12 +25,36 @@ enum class MultiProfileRowMode(val label: String, val description: String) {
     )
 }
 
+enum class WaLinkSourceMode(
+    val label: String,
+    val shortLabel: String,
+    val description: String
+) {
+    WA_ANDROID(
+        label = "WA Android",
+        shortLabel = "WA HP",
+        description = "Tangkap link dari notifikasi & layar chat aplikasi WhatsApp / WA Business di HP."
+    ),
+    WA_WEB(
+        label = "WA Web",
+        shortLabel = "WA Web",
+        description = "Tangkap link real-time langsung dari menu WA Web di dalam aplikasi (tanpa izin notif/aksesibilitas)."
+    ),
+    BOTH(
+        label = "Keduanya",
+        shortLabel = "Semua",
+        description = "Aktifkan penangkap link dari WA Android maupun WA Web sekaligus."
+    )
+}
+
 data class AppSettings(
     val isWatcherArmed: Boolean = false,
     val spamMode: Boolean = false, // Mode Ngengkel (20x/300ms -> 50x retry)
     val activeCsvDatasetId: Long = 0L,
     val currentCsvIndex: Int = 0,
     val multiProfileRowMode: String = MultiProfileRowMode.SAME_ROW_ALL_PROFILES.name,
+    val waLinkSourceMode: String = WaLinkSourceMode.WA_ANDROID.name,
+    val waWebWasLoggedIn: Boolean = false,
     val listenWhatsApp: Boolean = true,
     val listenWhatsAppBusiness: Boolean = true,
     val onlyFormsGleLinks: Boolean = true,
@@ -52,6 +76,16 @@ data class AppSettings(
         } else {
             "${spamIntervalMinMs}-${spamIntervalMaxMs}ms"
         }
+
+    val resolvedLinkSource: WaLinkSourceMode
+        get() = WaLinkSourceMode.entries.firstOrNull { it.name == waLinkSourceMode }
+            ?: WaLinkSourceMode.WA_ANDROID
+
+    val usesWaAndroidSource: Boolean
+        get() = resolvedLinkSource == WaLinkSourceMode.WA_ANDROID || resolvedLinkSource == WaLinkSourceMode.BOTH
+
+    val usesWaWebSource: Boolean
+        get() = resolvedLinkSource == WaLinkSourceMode.WA_WEB || resolvedLinkSource == WaLinkSourceMode.BOTH
 }
 
 class SettingsStore(private val context: Context) {
@@ -62,6 +96,8 @@ class SettingsStore(private val context: Context) {
         val ACTIVE_CSV_DATASET_ID = longPreferencesKey("active_csv_dataset_id")
         val CURRENT_CSV_INDEX = intPreferencesKey("current_csv_index")
         val ROW_MODE = stringPreferencesKey("multi_profile_row_mode")
+        val WA_LINK_SOURCE_MODE = stringPreferencesKey("wa_link_source_mode")
+        val WA_WEB_WAS_LOGGED_IN = booleanPreferencesKey("wa_web_was_logged_in")
         val LISTEN_WA = booleanPreferencesKey("listen_wa")
         val LISTEN_WA_BIZ = booleanPreferencesKey("listen_wa_biz")
         val ONLY_FORMS_GLE = booleanPreferencesKey("only_forms_gle")
@@ -91,6 +127,8 @@ class SettingsStore(private val context: Context) {
             activeCsvDatasetId = prefs[Keys.ACTIVE_CSV_DATASET_ID] ?: 0L,
             currentCsvIndex = prefs[Keys.CURRENT_CSV_INDEX] ?: 0,
             multiProfileRowMode = prefs[Keys.ROW_MODE] ?: MultiProfileRowMode.SAME_ROW_ALL_PROFILES.name,
+            waLinkSourceMode = prefs[Keys.WA_LINK_SOURCE_MODE] ?: WaLinkSourceMode.WA_ANDROID.name,
+            waWebWasLoggedIn = prefs[Keys.WA_WEB_WAS_LOGGED_IN] ?: false,
             listenWhatsApp = prefs[Keys.LISTEN_WA] ?: true,
             listenWhatsAppBusiness = prefs[Keys.LISTEN_WA_BIZ] ?: true,
             onlyFormsGleLinks = prefs[Keys.ONLY_FORMS_GLE] ?: true,
@@ -126,6 +164,14 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setMultiProfileRowMode(mode: String) {
         context.dataStore.edit { it[Keys.ROW_MODE] = mode }
+    }
+
+    suspend fun setWaLinkSourceMode(mode: WaLinkSourceMode) {
+        context.dataStore.edit { it[Keys.WA_LINK_SOURCE_MODE] = mode.name }
+    }
+
+    suspend fun setWaWebWasLoggedIn(loggedIn: Boolean) {
+        context.dataStore.edit { it[Keys.WA_WEB_WAS_LOGGED_IN] = loggedIn }
     }
 
     suspend fun setListenWhatsApp(enabled: Boolean) {
