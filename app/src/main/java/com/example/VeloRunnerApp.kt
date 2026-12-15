@@ -5,6 +5,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.repository.SettingsStore
 import com.example.data.repository.VeloRepository
 import com.example.engine.AutomationCoordinator
+import com.example.service.PermissionHelper
 
 class VeloRunnerApp : Application() {
 
@@ -35,5 +36,7 @@ class VeloRunnerApp : Application() {
             repository = repository,
             settingsStore = settingsStore
         )
+        coordinator.resetArmedOnColdStart()
+        PermissionHelper.requestNotificationListenerRebind(this)
     }
 }

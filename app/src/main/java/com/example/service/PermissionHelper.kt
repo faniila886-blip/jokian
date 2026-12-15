@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -85,6 +86,17 @@ object PermissionHelper {
         ) ?: return false
         return flat.split(":").any {
             ComponentName.unflattenFromString(it) == cn
+        }
+    }
+
+    fun requestNotificationListenerRebind(context: Context) {
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) return
+        if (!isNotificationListenerEnabled(context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runCatching {
+                val cn = ComponentName(context, WhatsAppLinkListenerService::class.java)
+                NotificationListenerService.requestRebind(cn)
+            }
         }
     }
 

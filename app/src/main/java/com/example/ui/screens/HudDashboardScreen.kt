@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TableChart
@@ -79,9 +80,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.BrowserProfile
+import com.example.engine.BotMoodState
 import com.example.engine.ProfileRunState
 import com.example.engine.RunPhase
 import com.example.service.PermissionHelper
+import com.example.ui.overlay.BotMoodEmoteCanvas
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.ElectricCyan
@@ -96,7 +99,8 @@ import com.example.ui.viewmodel.MainViewModel
 fun HudDashboardScreen(
     viewModel: MainViewModel,
     onNavigateToProfiles: () -> Unit,
-    onNavigateToCsv: () -> Unit
+    onNavigateToCsv: () -> Unit,
+    onRequestExitApp: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -110,6 +114,8 @@ fun HudDashboardScreen(
     val isWaConnected by viewModel.isWaListenerConnected.collectAsStateWithLifecycle()
     val isWaAccessibilityConnected by viewModel.isWaAccessibilityConnected.collectAsStateWithLifecycle()
     val isBurstRunning by viewModel.isBurstRunning.collectAsStateWithLifecycle()
+    val botMoodState by viewModel.botMoodState.collectAsStateWithLifecycle()
+    val lastMissionSummary by viewModel.lastMissionSummary.collectAsStateWithLifecycle()
     val profileStates by viewModel.profileStates.collectAsStateWithLifecycle()
     val consoleLines by viewModel.consoleLines.collectAsStateWithLifecycle()
     val lastLink by viewModel.lastCaughtLink.collectAsStateWithLifecycle()
@@ -158,15 +164,22 @@ fun HudDashboardScreen(
         ) {
             // 1. GForm Bot Command Card
             item {
+                val effectiveMood = when {
+                    isBurstRunning -> BotMoodState.RUNNING
+                    settings.isWatcherArmed -> BotMoodState.WATCHING
+                    else -> botMoodState
+                }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(
                         1.dp,
-                        when {
-                            settings.spamMode -> AmberGold.copy(alpha = 0.7f)
-                            settings.isWatcherArmed -> NeonEmerald.copy(alpha = 0.6f)
-                            else -> MaterialTheme.colorScheme.outline
+                        when (effectiveMood) {
+                            BotMoodState.HAPPY -> NeonEmerald.copy(alpha = 0.85f)
+                            BotMoodState.SAD -> CoralRed.copy(alpha = 0.85f)
+                            BotMoodState.RUNNING -> AmberGold.copy(alpha = 0.8f)
+                            BotMoodState.WATCHING -> NeonEmerald.copy(alpha = 0.6f)
+                            BotMoodState.IDLE -> if (settings.spamMode) AmberGold.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline
                         }
                     )
                 ) {
@@ -189,30 +202,50 @@ fun HudDashboardScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(11.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            isBurstRunning -> AmberGold
-                                            settings.isWatcherArmed -> NeonEmerald
-                                            else -> CoralRed
-                                        }
+                            when (effectiveMood) {
+                                BotMoodState.HAPPY, BotMoodState.SAD -> {
+                                    BotMoodEmoteCanvas(moodState = effectiveMood, size = 28.dp)
+                                }
+                                else -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when (effectiveMood) {
+                                                    BotMoodState.RUNNING -> AmberGold
+                                                    BotMoodState.WATCHING -> NeonEmerald
+                                                    else -> CoralRed
+                                                }
+                                            )
                                     )
-                            )
+                                }
+                            }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = when {
-                                        isBurstRunning -> "NEMBAK API FORM..."
-                                        settings.isWatcherArmed -> "WATCHER AKTIF (PANTAU WA)"
-                                        else -> "GForm Bot v2.2.0 • STANDBY"
+                                    text = when (effectiveMood) {
+                                        BotMoodState.RUNNING -> "NEMBAK API FORM..."
+                                        BotMoodState.WATCHING -> "WATCHER AKTIF (SINGLE-RUN)"
+                                        BotMoodState.HAPPY -> "MISI SUKSES • BOT BERHENTI"
+                                        BotMoodState.SAD -> "MISI GAGAL • BOT BERHENTI"
+                                        BotMoodState.IDLE -> "GForm Bot v2.2.0 • STANDBY"
                                     },
-                                    style = MaterialTheme.typography.titleLarge
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = when (effectiveMood) {
+                                        BotMoodState.HAPPY -> NeonEmerald
+                                        BotMoodState.SAD -> CoralRed
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    }
                                 )
                                 Text(
-                                    text = "$loggedInCount/${enabledProfiles.size} Google SAPISID siap • ${csvDatasets.size} CSV (${allCsvRows.size} baris)",
+                                    text = if (lastMissionSummary.isNotBlank() &&
+                                        (effectiveMood == BotMoodState.HAPPY || effectiveMood == BotMoodState.SAD)
+                                    ) {
+                                        lastMissionSummary
+                                    } else {
+                                        "$loggedInCount/${enabledProfiles.size} Google SAPISID siap • ${csvDatasets.size} CSV (${allCsvRows.size} baris)"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -327,6 +360,19 @@ fun HudDashboardScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+                        }
+
+                        OutlinedButton(
+                            onClick = onRequestExitApp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("exit_app_dashboard_button"),
+                            border = BorderStroke(1.dp, CoralRed.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralRed)
+                        ) {
+                            Icon(Icons.Default.PowerSettingsNew, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Keluar Aplikasi", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

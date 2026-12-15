@@ -37,17 +37,23 @@ class WhatsAppLinkListenerService : NotificationListenerService() {
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val coordinator = app?.coordinator ?: return
+        if (!coordinator.isWaListenerConnected.value) {
+            coordinator.setWaListenerConnected(true)
+        }
         coordinator.scope.launch {
             val settings = coordinator.settingsStore.settingsFlow.first()
             if (pkg == PKG_WHATSAPP && !settings.listenWhatsApp) return@launch
             if (pkg == PKG_WHATSAPP_BUSINESS && !settings.listenWhatsAppBusiness) return@launch
 
             val extras = notification.extras ?: return@launch
-            val sender = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            val sender = (extras.getCharSequence(Notification.EXTRA_TITLE)
+                ?: extras.getCharSequence("android.conversationTitle"))?.toString().orEmpty()
             val candidateTexts = buildList {
                 extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.let { add(it) }
                 extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.let { add(it) }
                 extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.let { add(it) }
+                extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.let { add(it) }
+                extras.getCharSequence("android.conversationTitle")?.toString()?.let { add(it) }
                 extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.forEach {
                     add(it.toString())
                 }

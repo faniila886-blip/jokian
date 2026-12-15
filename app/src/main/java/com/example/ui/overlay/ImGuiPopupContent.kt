@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Checkbox
@@ -68,10 +69,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -87,6 +92,7 @@ import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import com.example.data.repository.AppSettings
 import com.example.engine.AutomationCoordinator
+import com.example.engine.BotMoodState
 import com.example.engine.ConsoleLine
 import com.example.engine.ProfileRunState
 import com.example.engine.ReportExporter
@@ -112,7 +118,8 @@ fun ImGuiFloatingHud(
     onRequestFocusable: (Boolean) -> Unit,
     onOpenMainApp: () -> Unit,
     onOpenProfileBrowser: (Long) -> Unit,
-    onCloseOverlay: () -> Unit
+    onCloseOverlay: () -> Unit,
+    onExitApp: () -> Unit
 ) {
     var isExpanded by remember { mutableStateOf(true) }
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -129,6 +136,8 @@ fun ImGuiFloatingHud(
     val isWaConnected by coordinator.isWaListenerConnected.collectAsStateWithLifecycle()
     val isWaAccessibilityConnected by coordinator.isWaAccessibilityConnected.collectAsStateWithLifecycle()
     val isBurstRunning by coordinator.isBurstRunning.collectAsStateWithLifecycle()
+    val botMoodState by coordinator.botMoodState.collectAsStateWithLifecycle()
+    val lastMissionSummary by coordinator.lastMissionSummary.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
@@ -139,6 +148,12 @@ fun ImGuiFloatingHud(
         else allCsvRows.filter { it.datasetId == globalDataset.id }.sortedBy { it.rowIndex }
     }
     val activeRow = globalRows.getOrNull(settings.currentCsvIndex)
+
+    val effectiveMood = when {
+        isBurstRunning -> BotMoodState.RUNNING
+        settings.isWatcherArmed -> BotMoodState.WATCHING
+        else -> botMoodState
+    }
 
     if (!isExpanded) {
         val infiniteTransition = rememberInfiniteTransition(label = "spinner_arc")
@@ -151,9 +166,21 @@ fun ImGuiFloatingHud(
             ),
             label = "rotation"
         )
+        val bubbleBg = when (effectiveMood) {
+            BotMoodState.HAPPY -> Color(0xEE0B2A1E)
+            BotMoodState.SAD -> Color(0xEE2C1015)
+            else -> ObsidianBg.copy(alpha = 0.94f)
+        }
+        val bubbleBorder = when (effectiveMood) {
+            BotMoodState.HAPPY -> NeonEmerald
+            BotMoodState.SAD -> CoralRed
+            BotMoodState.RUNNING -> AmberGold
+            BotMoodState.WATCHING -> ElectricCyan
+            BotMoodState.IDLE -> if (settings.spamMode) AmberGold.copy(alpha = 0.7f) else ElectricCyan.copy(alpha = 0.6f)
+        }
         Surface(
             modifier = Modifier
-                .size(54.dp)
+                .size(58.dp)
                 .testTag("imgui_collapsed_spinner")
                 .pointerInput(Unit) {
                     detectDragGestures { change, dragAmount ->
@@ -166,57 +193,76 @@ fun ImGuiFloatingHud(
                     isExpanded = true
                 },
             shape = CircleShape,
-            color = ObsidianBg.copy(alpha = 0.92f),
-            border = BorderStroke(
-                1.dp,
-                if (settings.spamMode) AmberGold.copy(alpha = 0.7f) else ElectricCyan.copy(alpha = 0.6f)
-            ),
-            shadowElevation = 10.dp
+            color = bubbleBg,
+            border = BorderStroke(1.8.dp, bubbleBorder),
+            shadowElevation = 12.dp
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Canvas(modifier = Modifier.size(38.dp)) {
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.14f),
-                        style = Stroke(width = 3.dp.toPx())
-                    )
-                    if (settings.isWatcherArmed || isBurstRunning) {
-                        drawArc(
-                            color = if (isBurstRunning) AmberGold else ElectricCyan,
-                            startAngle = sweepAngle,
-                            sweepAngle = 210f,
-                            useCenter = false,
-                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                when (effectiveMood) {
+                    BotMoodState.HAPPY, BotMoodState.SAD -> {
+                        BotMoodEmoteCanvas(
+                            moodState = effectiveMood,
+                            size = 42.dp
+                        )
+                    }
+                    BotMoodState.WATCHING, BotMoodState.RUNNING -> {
+                        Canvas(modifier = Modifier.size(40.dp)) {
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.14f),
+                                style = Stroke(width = 3.dp.toPx())
+                            )
+                            drawArc(
+                                color = if (effectiveMood == BotMoodState.RUNNING) AmberGold else ElectricCyan,
+                                startAngle = sweepAngle,
+                                sweepAngle = 215f,
+                                useCenter = false,
+                                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (effectiveMood == BotMoodState.RUNNING) AmberGold else NeonEmerald
+                                )
+                        )
+                    }
+                    BotMoodState.IDLE -> {
+                        Canvas(modifier = Modifier.size(38.dp)) {
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.14f),
+                                style = Stroke(width = 2.5.dp.toPx())
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(TextSecondary)
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                isBurstRunning -> AmberGold
-                                settings.isWatcherArmed -> NeonEmerald
-                                else -> TextSecondary
-                            }
-                        )
-                )
             }
         }
         return
     }
 
+    val windowBorderColor = when (effectiveMood) {
+        BotMoodState.HAPPY -> NeonEmerald.copy(alpha = 0.9f)
+        BotMoodState.SAD -> CoralRed.copy(alpha = 0.9f)
+        BotMoodState.RUNNING -> AmberGold.copy(alpha = 0.9f)
+        else -> if (settings.spamMode) AmberGold.copy(alpha = 0.8f) else ElectricCyan.copy(alpha = 0.7f)
+    }
+
     // Expanded ImGui Window
     Surface(
         modifier = Modifier
-            .width(338.dp)
+            .width(342.dp)
             .testTag("imgui_expanded_window"),
         shape = RoundedCornerShape(8.dp),
         color = Color(0xEE0D1119),
-        border = BorderStroke(
-            1.dp,
-            if (settings.spamMode) AmberGold.copy(alpha = 0.8f) else ElectricCyan.copy(alpha = 0.7f)
-        ),
+        border = BorderStroke(1.2.dp, windowBorderColor),
         shadowElevation = 16.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -241,31 +287,49 @@ fun ImGuiFloatingHud(
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                isBurstRunning -> AmberGold
-                                settings.isWatcherArmed -> NeonEmerald
-                                else -> CoralRed
-                            }
+                when (effectiveMood) {
+                    BotMoodState.HAPPY, BotMoodState.SAD -> {
+                        BotMoodEmoteCanvas(moodState = effectiveMood, size = 18.dp)
+                    }
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when (effectiveMood) {
+                                        BotMoodState.RUNNING -> AmberGold
+                                        BotMoodState.WATCHING -> NeonEmerald
+                                        else -> CoralRed
+                                    }
+                                )
                         )
-                )
+                    }
+                }
                 Spacer(modifier = Modifier.width(6.dp))
+                val titleBadge = when (effectiveMood) {
+                    BotMoodState.HAPPY -> " • SUKSES"
+                    BotMoodState.SAD -> " • GAGAL"
+                    BotMoodState.RUNNING -> " • RUN"
+                    BotMoodState.WATCHING -> " • PANTAU"
+                    BotMoodState.IDLE -> ""
+                }
                 Text(
-                    text = "GForm Bot v2.2.0 • ${enabledCount}P • ${csvDatasets.size} CSV",
+                    text = "GForm Bot • ${enabledCount}P • ${csvDatasets.size} CSV$titleBadge",
                     fontFamily = SpaceGroteskFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    color = when (effectiveMood) {
+                        BotMoodState.HAPPY -> NeonEmerald
+                        BotMoodState.SAD -> CoralRed
+                        else -> TextPrimary
+                    },
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 IconButton(onClick = onOpenMainApp, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Default.OpenInNew, "Open App", tint = ElectricCyan, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Default.OpenInNew, "Buka Aplikasi", tint = ElectricCyan, modifier = Modifier.size(15.dp))
                 }
                 IconButton(
                     onClick = {
@@ -275,10 +339,10 @@ fun ImGuiFloatingHud(
                     },
                     modifier = Modifier.size(28.dp)
                 ) {
-                    Icon(Icons.Default.HorizontalRule, "Spinner Mode", tint = TextSecondary, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Default.HorizontalRule, "Mode Bubble", tint = TextSecondary, modifier = Modifier.size(15.dp))
                 }
                 IconButton(onClick = onCloseOverlay, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Default.Close, "Close Overlay", tint = CoralRed, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Default.Close, "Tutup Overlay", tint = CoralRed, modifier = Modifier.size(15.dp))
                 }
             }
 
@@ -339,6 +403,8 @@ fun ImGuiFloatingHud(
                 when (selectedTab) {
                     0 -> ImGuiBotTab(
                         settings = settings,
+                        moodState = effectiveMood,
+                        missionSummary = lastMissionSummary,
                         isWaReady = isWaConnected || isWaAccessibilityConnected,
                         waStatusLabel = when {
                             isWaConnected && isWaAccessibilityConnected -> "WA Notif+Layar"
@@ -366,7 +432,8 @@ fun ImGuiFloatingHud(
                             focusManager.clearFocus()
                             onRequestFocusable(false)
                             coordinator.fireManualLink(manualUrl, "IMGUI_HUD")
-                        }
+                        },
+                        onExitApp = onExitApp
                     )
 
                     1 -> ImGuiAccountsTab(
@@ -433,6 +500,8 @@ fun ImGuiFloatingHud(
 @Composable
 private fun ImGuiBotTab(
     settings: AppSettings,
+    moodState: BotMoodState,
+    missionSummary: String,
     isWaReady: Boolean,
     waStatusLabel: String,
     isBurstRunning: Boolean,
@@ -449,9 +518,45 @@ private fun ImGuiBotTab(
     onToggleSpamMode: (Boolean) -> Unit,
     onStartWatcher: () -> Unit,
     onStopWatcher: () -> Unit,
-    onFireManual: () -> Unit
+    onFireManual: () -> Unit,
+    onExitApp: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (moodState == BotMoodState.HAPPY || moodState == BotMoodState.SAD) {
+            val isHappy = moodState == BotMoodState.HAPPY
+            val bannerColor = if (isHappy) NeonEmerald else CoralRed
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(bannerColor.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+                    .border(1.dp, bannerColor.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                BotMoodEmoteCanvas(moodState = moodState, size = 26.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isHappy) "MISI SUKSES • BOT BERHENTI" else "MISI GAGAL • BOT BERHENTI",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        color = bannerColor
+                    )
+                    if (missionSummary.isNotBlank()) {
+                        Text(
+                            text = missionSummary,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 9.sp,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
         // Mode Ngengkel Toggle Row
         Row(
             modifier = Modifier
@@ -491,28 +596,41 @@ private fun ImGuiBotTab(
             )
         }
 
-        // Start Watcher / Stop Buttons
+        // Start Watcher / Stop / Keluar App Buttons
+        val watcherActive = settings.isWatcherArmed || isBurstRunning
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Surface(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(4.dp))
-                    .clickable(enabled = !settings.isWatcherArmed) { onStartWatcher() },
-                color = if (settings.isWatcherArmed) NeonEmerald.copy(alpha = 0.2f) else Color(0xFF2563EB)
+                    .clickable(enabled = !watcherActive) { onStartWatcher() },
+                color = when {
+                    isBurstRunning -> AmberGold.copy(alpha = 0.25f)
+                    settings.isWatcherArmed -> NeonEmerald.copy(alpha = 0.2f)
+                    else -> Color(0xFF2563EB)
+                }
             ) {
                 Box(
                     modifier = Modifier.padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (settings.isWatcherArmed) "WAITING WA LINK..." else "MULAI WATCHER",
+                        text = when {
+                            isBurstRunning -> "TEMBAK..."
+                            settings.isWatcherArmed -> "PANTAU WA..."
+                            else -> "MULAI WATCHER"
+                        },
                         fontFamily = JetBrainsMonoFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                        color = if (settings.isWatcherArmed) NeonEmerald else Color.White
+                        fontSize = 10.sp,
+                        color = when {
+                            isBurstRunning -> AmberGold
+                            settings.isWatcherArmed -> NeonEmerald
+                            else -> Color.White
+                        }
                     )
                 }
             }
@@ -523,17 +641,40 @@ private fun ImGuiBotTab(
                 color = CoralRed.copy(alpha = 0.85f)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(Icons.Default.Stop, null, tint = Color.White, modifier = Modifier.size(13.dp))
                     Text(
                         text = "STOP",
                         fontFamily = JetBrainsMonoFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         color = Color.White
+                    )
+                }
+            }
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable { onExitApp() }
+                    .testTag("imgui_exit_app_btn"),
+                color = Color(0xFF2A1419),
+                border = BorderStroke(1.dp, CoralRed.copy(alpha = 0.7f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(Icons.Default.PowerSettingsNew, "Keluar Aplikasi", tint = CoralRed, modifier = Modifier.size(13.dp))
+                    Text(
+                        text = "KELUAR",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        color = CoralRed
                     )
                 }
             }
@@ -986,6 +1127,135 @@ private fun ImGuiLogTab(
                     fontSize = 10.sp,
                     lineHeight = 13.sp,
                     color = color
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun BotMoodEmoteCanvas(
+    moodState: BotMoodState,
+    size: Dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokeW = (w * 0.095f).coerceAtLeast(1.8.dp.toPx())
+
+        when (moodState) {
+            BotMoodState.HAPPY -> {
+                // Soft outer emerald ring
+                drawCircle(
+                    color = NeonEmerald,
+                    radius = w * 0.45f,
+                    style = Stroke(width = strokeW * 0.85f)
+                )
+                // Left cheerful eye arc (^^)
+                drawArc(
+                    color = NeonEmerald,
+                    startAngle = 195f,
+                    sweepAngle = 150f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.22f, h * 0.31f),
+                    size = Size(w * 0.20f, h * 0.16f),
+                    style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                )
+                // Right cheerful eye arc (^^)
+                drawArc(
+                    color = NeonEmerald,
+                    startAngle = 195f,
+                    sweepAngle = 150f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.58f, h * 0.31f),
+                    size = Size(w * 0.20f, h * 0.16f),
+                    style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                )
+                // Happy glowing cheeks
+                drawCircle(
+                    color = NeonEmerald.copy(alpha = 0.55f),
+                    radius = w * 0.055f,
+                    center = Offset(w * 0.23f, h * 0.56f)
+                )
+                drawCircle(
+                    color = NeonEmerald.copy(alpha = 0.55f),
+                    radius = w * 0.055f,
+                    center = Offset(w * 0.77f, h * 0.56f)
+                )
+                // Wide happy smile
+                drawArc(
+                    color = Color.White,
+                    startAngle = 15f,
+                    sweepAngle = 150f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.27f, h * 0.42f),
+                    size = Size(w * 0.46f, h * 0.36f),
+                    style = Stroke(width = strokeW * 1.1f, cap = StrokeCap.Round)
+                )
+            }
+            BotMoodState.SAD -> {
+                // Outer coral ring
+                drawCircle(
+                    color = CoralRed,
+                    radius = w * 0.45f,
+                    style = Stroke(width = strokeW * 0.85f)
+                )
+                // Sad slanted brows
+                drawLine(
+                    color = CoralRed,
+                    start = Offset(w * 0.22f, h * 0.34f),
+                    end = Offset(w * 0.39f, h * 0.27f),
+                    strokeWidth = strokeW * 0.85f,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = CoralRed,
+                    start = Offset(w * 0.61f, h * 0.27f),
+                    end = Offset(w * 0.78f, h * 0.34f),
+                    strokeWidth = strokeW * 0.85f,
+                    cap = StrokeCap.Round
+                )
+                // Sad eyes
+                drawCircle(
+                    color = CoralRed,
+                    radius = w * 0.065f,
+                    center = Offset(w * 0.34f, h * 0.44f)
+                )
+                drawCircle(
+                    color = CoralRed,
+                    radius = w * 0.065f,
+                    center = Offset(w * 0.66f, h * 0.44f)
+                )
+                // Teardrop under right eye
+                val tearPath = Path().apply {
+                    moveTo(w * 0.70f, h * 0.51f)
+                    lineTo(w * 0.65f, h * 0.62f)
+                    lineTo(w * 0.75f, h * 0.62f)
+                    close()
+                }
+                drawPath(path = tearPath, color = ElectricCyan)
+                drawCircle(
+                    color = ElectricCyan,
+                    radius = w * 0.052f,
+                    center = Offset(w * 0.70f, h * 0.63f)
+                )
+                // Sad frown arc
+                drawArc(
+                    color = Color.White,
+                    startAngle = 200f,
+                    sweepAngle = 140f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.29f, h * 0.58f),
+                    size = Size(w * 0.42f, h * 0.28f),
+                    style = Stroke(width = strokeW * 1.05f, cap = StrokeCap.Round)
+                )
+            }
+            else -> {
+                drawCircle(
+                    color = ElectricCyan,
+                    radius = w * 0.42f,
+                    style = Stroke(width = strokeW)
                 )
             }
         }

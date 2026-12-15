@@ -147,6 +147,12 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun clearLastHrefMatched() {
+        context.dataStore.edit {
+            it[Keys.LAST_HREF_MATCHED] = ""
+        }
+    }
+
     suspend fun setLastCsvFileName(name: String) {
         context.dataStore.edit { it[Keys.LAST_CSV_FILENAME] = name }
     }

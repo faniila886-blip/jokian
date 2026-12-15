@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import android.app.Activity
 import android.app.AppOpsManager
 import android.app.Application
 import android.content.Context
@@ -13,6 +14,7 @@ import com.example.data.model.BrowserProfile
 import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import com.example.data.repository.AppSettings
+import com.example.engine.BotMoodState
 import com.example.engine.CaughtLinkEvent
 import com.example.engine.ConsoleLine
 import com.example.engine.CsvParser
@@ -67,6 +69,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isWaListenerConnected: StateFlow<Boolean> = coordinator.isWaListenerConnected
     val isWaAccessibilityConnected: StateFlow<Boolean> = coordinator.isWaAccessibilityConnected
     val isBurstRunning: StateFlow<Boolean> = coordinator.isBurstRunning
+    val botMoodState: StateFlow<BotMoodState> = coordinator.botMoodState
+    val lastMissionSummary: StateFlow<String> = coordinator.lastMissionSummary
     val profileStates: StateFlow<Map<Long, ProfileRunState>> = coordinator.profileStates
     val consoleLines: StateFlow<List<ConsoleLine>> = coordinator.consoleLines
     val lastCaughtLink: StateFlow<CaughtLinkEvent?> = coordinator.lastCaughtLink
@@ -154,6 +158,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startWatcher() = coordinator.startWatcher()
     fun stopWatcher() = coordinator.stopWatcher()
+
+    fun exitApp(activity: Activity) {
+        coordinator.stopWatcher()
+        ImGuiOverlayService.stop(activity)
+        activity.finishAndRemoveTask()
+    }
 
     fun setSpamMode(enabled: Boolean) {
         viewModelScope.launch {

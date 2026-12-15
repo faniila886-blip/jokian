@@ -7,9 +7,14 @@ import com.example.data.model.CsvRowEntity
 import com.example.data.repository.MultiProfileRowMode
 import com.example.data.repository.SettingsStore
 import com.example.data.repository.VeloRepository
+import com.example.service.PermissionHelper
+import com.example.service.WhatsAppScreenWatcherService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -20,12 +25,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class RunPhase { IDLE, RUNNING, SUCCESS, ERROR }
+
+enum class BotMoodState { IDLE, WATCHING, RUNNING, HAPPY, SAD }
 
 data class ProfileRunState(
     val profileId: Long,
@@ -64,7 +73,14 @@ class AutomationCoordinator(
     val repository: VeloRepository,
     val settingsStore: SettingsStore
 ) {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable !is CancellationException) {
+            appendLog("ERR", "Coordinator error: ${throwable.message ?: throwable.javaClass.simpleName}")
+        }
+    }
+
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + exceptionHandler)
+
     private val photoCompressor by lazy {
         PhotoCompressor(
             okhttp3.OkHttpClient.Builder()
@@ -89,6 +105,12 @@ class AutomationCoordinator(
     private val _isBurstRunning = MutableStateFlow(false)
     val isBurstRunning: StateFlow<Boolean> = _isBurstRunning.asStateFlow()
 
+    private val _botMoodState = MutableStateFlow(BotMoodState.IDLE)
+    val botMoodState: StateFlow<BotMoodState> = _botMoodState.asStateFlow()
+
+    private val _lastMissionSummary = MutableStateFlow("")
+    val lastMissionSummary: StateFlow<String> = _lastMissionSummary.asStateFlow()
+
     private val _profileStates = MutableStateFlow<Map<Long, ProfileRunState>>(emptyMap())
     val profileStates: StateFlow<Map<Long, ProfileRunState>> = _profileStates.asStateFlow()
 
@@ -98,6 +120,12 @@ class AutomationCoordinator(
     private val _lastCaughtLink = MutableStateFlow<CaughtLinkEvent?>(null)
     val lastCaughtLink: StateFlow<CaughtLinkEvent?> = _lastCaughtLink.asStateFlow()
 
+    @Volatile
+    var isWatcherArmedFast: Boolean = false
+        private set
+
+    private val stoppedByUser = AtomicBoolean(false)
+    private val armTriggerLock = Any()
     private val recentLinkTimestamps = ConcurrentHashMap<String, Long>()
     private var activeBurstJob: Job? = null
     private var logSequence = 0L
@@ -105,8 +133,20 @@ class AutomationCoordinator(
     init {
         appendLog(
             "INFO",
-            "GForm Bot v2.2.0 siap. Multi-profile WebKit: ${ProfileWebViewHelper.isMultiProfileSupported()}"
+            "GForm Bot v2.2.0 siap (Single-Run). Multi-profile WebKit: ${ProfileWebViewHelper.isMultiProfileSupported()}"
         )
+    }
+
+    fun resetArmedOnColdStart() {
+        isWatcherArmedFast = false
+        stoppedByUser.set(false)
+        _isBurstRunning.value = false
+        _botMoodState.value = BotMoodState.IDLE
+        _lastMissionSummary.value = ""
+        scope.launch(Dispatchers.IO) {
+            settingsStore.setWatcherArmed(false)
+            settingsStore.clearLastHrefMatched()
+        }
     }
 
     fun setOverlayRunning(running: Boolean) {
@@ -114,19 +154,25 @@ class AutomationCoordinator(
     }
 
     fun setWaListenerConnected(connected: Boolean) {
+        val changed = _isWaListenerConnected.value != connected
         _isWaListenerConnected.value = connected
-        appendLog(
-            if (connected) "OK" else "WARN",
-            if (connected) "WhatsApp Notification Listener aktif." else "WhatsApp Notification Listener terputus."
-        )
+        if (changed) {
+            appendLog(
+                if (connected) "OK" else "WARN",
+                if (connected) "WhatsApp Notification Listener aktif." else "WhatsApp Notification Listener terputus."
+            )
+        }
     }
 
     fun setWaAccessibilityConnected(connected: Boolean) {
+        val changed = _isWaAccessibilityConnected.value != connected
         _isWaAccessibilityConnected.value = connected
-        appendLog(
-            if (connected) "OK" else "WARN",
-            if (connected) "Deteksi Layar Chat WA (Aksesibilitas) aktif." else "Deteksi Layar Chat WA terputus."
-        )
+        if (changed) {
+            appendLog(
+                if (connected) "OK" else "WARN",
+                if (connected) "Deteksi Layar Chat WA (Aksesibilitas) aktif." else "Deteksi Layar Chat WA terputus."
+            )
+        }
     }
 
     fun appendLog(level: String, message: String) {
@@ -205,6 +251,11 @@ class AutomationCoordinator(
     }
 
     fun startWatcher() {
+        if (_isBurstRunning.value) {
+            appendLog("WARN", "Tembakan sedang berjalan. Tunggu selesai atau tekan STOP.")
+            return
+        }
+        PermissionHelper.requestNotificationListenerRebind(context)
         scope.launch(Dispatchers.IO) {
             val datasets = repository.getCsvDatasetsOnce()
             val allRows = repository.getCsvRowsOnce()
@@ -229,31 +280,56 @@ class AutomationCoordinator(
                 return@launch
             }
 
+            // Clear dedup caches on every fresh Single-Run start so even an already-open link works cleanly
+            recentLinkTimestamps.clear()
+            WhatsAppScreenWatcherService.clearArmedCache()
+            settingsStore.clearLastHrefMatched()
+
             val settings = settingsStore.settingsFlow.first()
+            stoppedByUser.set(false)
+            isWatcherArmedFast = true
+            _botMoodState.value = BotMoodState.WATCHING
+            _lastMissionSummary.value = ""
             settingsStore.setWatcherArmed(true)
 
+            val notifReady = _isWaListenerConnected.value || PermissionHelper.isNotificationListenerEnabled(context)
+            val screenReady = _isWaAccessibilityConnected.value || PermissionHelper.isAccessibilityServiceEnabled(context)
+            val sourceDesc = "Notif=${if (notifReady) "ON" else "OFF"}, Layar=${if (screenReady) "ON" else "OFF"}"
             val summary = assignments.joinToString(", ") {
                 "${it.profile.name}→${it.dataset.name}#${it.row.rowIndex + 1}"
             }
             appendLog(
                 "OK",
-                "Watcher AKTIF (${assignments.size} profile serentak | ${if (settings.spamMode) "MODE NGENGKEL" else "NORMAL 20x"}): $summary. Menunggu link forms.gle/ dari WA..."
+                "Watcher AKTIF Single-Run (${assignments.size} profile serentak | ${if (settings.spamMode) "MODE NGENGKEL" else "NORMAL ${settings.apiMaxAttempts}x"} | $sourceDesc): $summary. Menunggu link forms.gle/ dari WA..."
             )
+            if (!notifReady && !screenReady) {
+                appendLog("WARN", "Izin Pantau Notif WA & Layar Chat WA belum aktif! Aktifkan salah satu agar link tertangkap.")
+            }
+
             // Prewarm photos for all assigned profile rows concurrently
             assignments.forEach { item ->
                 if (item.profile.hasSapisidAuth()) {
                     prewarmPhotoForRow(item.row, item.profile)
                 }
             }
+
+            // If WA chat screen is already open behind the floating ImGui HUD, catch it immediately
+            WhatsAppScreenWatcherService.triggerImmediateScan()
         }
     }
 
     fun stopWatcher() {
+        stoppedByUser.set(true)
+        isWatcherArmedFast = false
         activeBurstJob?.cancel()
         activeBurstJob = null
         _isBurstRunning.value = false
+        _botMoodState.value = BotMoodState.IDLE
+        _lastMissionSummary.value = "Dihentikan oleh user"
         scope.launch(Dispatchers.IO) {
-            settingsStore.setWatcherArmed(false)
+            withContext(NonCancellable) {
+                settingsStore.setWatcherArmed(false)
+            }
             appendLog("WARN", "Watcher & tembakan dihentikan oleh user.")
         }
     }
@@ -279,24 +355,39 @@ class AutomationCoordinator(
             val settings = settingsStore.settingsFlow.first()
             val now = System.currentTimeMillis()
             val cooldownMs = settings.linkCooldownSeconds * 1000L
-            val lastSeen = recentLinkTimestamps[url]
-            if (lastSeen != null && now - lastSeen < cooldownMs) {
+
+            var shouldLogCatch = false
+            var shouldFireBurst = false
+
+            synchronized(armTriggerLock) {
+                val lastSeen = recentLinkTimestamps[url]
+                if (lastSeen != null && now - lastSeen < cooldownMs) {
+                    return@launch
+                }
+                recentLinkTimestamps[url] = now
+                shouldLogCatch = true
+
+                val armedNow = isWatcherArmedFast || settings.isWatcherArmed
+                if (armedNow && !_isBurstRunning.value) {
+                    // Single-Run lock: immediately disarm so parallel WA events can't double-fire
+                    isWatcherArmedFast = false
+                    shouldFireBurst = true
+                }
+            }
+
+            if (shouldLogCatch) {
+                _lastCaughtLink.value = CaughtLinkEvent(url, sender, source, now)
+                appendLog("WA", "[$source${if (sender.isNotBlank()) " • $sender" else ""}] Link terdeteksi: $url")
+            }
+
+            if (!shouldFireBurst) {
+                if (!_isBurstRunning.value) {
+                    appendLog("WARN", "Watcher masih STANDBY. Link dicatat tanpa menembak.")
+                }
                 return@launch
             }
-            recentLinkTimestamps[url] = now
 
-            _lastCaughtLink.value = CaughtLinkEvent(url, sender, source, now)
-            appendLog("WA", "[$source${if (sender.isNotBlank()) " • $sender" else ""}] Link terdeteksi: $url")
-
-            if (!settings.isWatcherArmed) {
-                appendLog("WARN", "Watcher masih STANDBY. Link dicatat tanpa menembak.")
-                return@launch
-            }
-
-            if (url == settings.lastHrefMatched && _isBurstRunning.value) {
-                return@launch
-            }
-
+            settingsStore.setWatcherArmed(false)
             settingsStore.updateLastMatchedLink(url)
             launchParallelFormBurst(url)
         }
@@ -316,43 +407,51 @@ class AutomationCoordinator(
     }
 
     private fun launchParallelFormBurst(formUrl: String) {
-        if (_isBurstRunning.value) {
+        if (!_isBurstRunning.compareAndSet(false, true)) {
             appendLog("WARN", "Tembakan sedang berjalan, tunggu selesai atau tekan Stop.")
             return
         }
 
-        activeBurstJob = scope.launch(Dispatchers.IO) {
-            val assignments = resolveAssignments()
-            if (assignments.isEmpty()) {
-                appendLog("ERR", "Data CSV atau profile Google aktif kosong! Periksa tab Akun & CSV.")
-                return@launch
-            }
-            val settings = settingsStore.settingsFlow.first()
+        stoppedByUser.set(false)
+        isWatcherArmedFast = false
+        _botMoodState.value = BotMoodState.RUNNING
+        _lastMissionSummary.value = ""
 
-            _isBurstRunning.value = true
-            appendLog(
-                "INFO",
-                "🚀 MULTI-API SERENTAK (${assignments.size} profile) menembak $formUrl | ${if (settings.spamMode) "SPAM NGENGKEL" else "NORMAL ${settings.apiMaxAttempts}x"}"
-            )
-            assignments.forEach { a ->
+        activeBurstJob = scope.launch(Dispatchers.IO) {
+            try {
+                settingsStore.setWatcherArmed(false)
+
+                val assignments = resolveAssignments()
+                if (assignments.isEmpty()) {
+                    _botMoodState.value = BotMoodState.SAD
+                    _lastMissionSummary.value = "GAGAL • CSV / Profile aktif kosong"
+                    appendLog("ERR", "Data CSV atau profile Google aktif kosong! Periksa tab Akun & CSV.")
+                    return@launch
+                }
+                val settings = settingsStore.settingsFlow.first()
+
                 appendLog(
                     "INFO",
-                    "  ↳ [${a.profile.name}] CSV '${a.dataset.name}' #${a.row.rowIndex + 1} (${a.row.nama} | ${a.row.nomor})"
+                    "🚀 MULTI-API SERENTAK (${assignments.size} profile) menembak $formUrl | ${if (settings.spamMode) "SPAM NGENGKEL" else "NORMAL ${settings.apiMaxAttempts}x"}"
                 )
-            }
+                assignments.forEach { a ->
+                    appendLog(
+                        "INFO",
+                        "  ↳ [${a.profile.name}] CSV '${a.dataset.name}' #${a.row.rowIndex + 1} (${a.row.nama} | ${a.row.nomor})"
+                    )
+                }
 
-            _profileStates.value = assignments.associate { a ->
-                a.profile.id to ProfileRunState(
-                    profileId = a.profile.id,
-                    profileName = a.profile.name,
-                    profileEmail = a.profile.googleEmail,
-                    phase = RunPhase.RUNNING,
-                    stepLabel = "${a.dataset.name.take(8)} #${a.row.rowIndex + 1}",
-                    lastMessage = "${a.row.nama} (${a.row.nomor})"
-                )
-            }
+                _profileStates.value = assignments.associate { a ->
+                    a.profile.id to ProfileRunState(
+                        profileId = a.profile.id,
+                        profileName = a.profile.name,
+                        profileEmail = a.profile.googleEmail,
+                        phase = RunPhase.RUNNING,
+                        stepLabel = "${a.dataset.name.take(8)} #${a.row.rowIndex + 1}",
+                        lastMessage = "${a.row.nama} (${a.row.nomor})"
+                    )
+                }
 
-            try {
                 val results = coroutineScope {
                     assignments.map { a ->
                         async(Dispatchers.IO) {
@@ -362,7 +461,7 @@ class AutomationCoordinator(
                                 row = a.row,
                                 totalRows = a.totalRowsInDataset,
                                 settings = settings,
-                                shouldContinue = { _isBurstRunning.value },
+                                shouldContinue = { _isBurstRunning.value && !stoppedByUser.get() },
                                 onStatusUpdate = { step, detail ->
                                     updateProfileState(a.profile) {
                                         it.copy(phase = RunPhase.RUNNING, stepLabel = step, lastMessage = detail)
@@ -375,14 +474,14 @@ class AutomationCoordinator(
                     }.awaitAll()
                 }
 
-                var anySuccess = false
+                var successCount = 0
                 var globalMaxCompleted = -1
                 var globalTotalRows = 0
 
                 results.forEach { (assignment, res) ->
                     val ok = res.outcome == "success"
                     if (ok) {
-                        anySuccess = true
+                        successCount++
                         repository.updateCsvRowStatus(res.row.id, "SUCCESS")
                         val nextRow = if (res.row.rowIndex + 1 < assignment.totalRowsInDataset) {
                             res.row.rowIndex + 1
@@ -416,23 +515,51 @@ class AutomationCoordinator(
                     }
                 }
 
-                if (anySuccess) {
+                val anySuccess = successCount > 0
+                if (stoppedByUser.get() && !anySuccess) {
+                    _botMoodState.value = BotMoodState.IDLE
+                    _lastMissionSummary.value = "Dihentikan oleh user"
+                } else if (anySuccess) {
                     if (globalMaxCompleted >= 0 && globalTotalRows > 0) {
                         val nextGlobal = if (globalMaxCompleted + 1 < globalTotalRows) globalMaxCompleted + 1 else 0
                         settingsStore.setCurrentCsvIndex(nextGlobal)
                     }
-                    appendLog("OK", "✅ Multi-API burst selesai! Siap lanjut untuk link forms.gle/ berikutnya.")
-                    // Prewarm next rows for all enabled profiles
+                    _botMoodState.value = BotMoodState.HAPPY
+                    _lastMissionSummary.value = "SUKSES ($successCount/${results.size} profile) • Bot berhenti"
+                    appendLog(
+                        "OK",
+                        "😄 MISI SUKSES ($successCount/${results.size} profile)! Single-Run selesai, bot berhenti otomatis."
+                    )
+                    // Prewarm next rows for the user's next Single-Run session
                     resolveAssignments().forEach { nextA ->
                         if (nextA.profile.hasSapisidAuth()) {
                             prewarmPhotoForRow(nextA.row, nextA.profile)
                         }
                     }
                 } else {
-                    appendLog("ERR", "❌ Semua profile gagal pada link ini.")
+                    _botMoodState.value = BotMoodState.SAD
+                    _lastMissionSummary.value = "GAGAL (0/${results.size} sukses) • Bot berhenti"
+                    appendLog(
+                        "ERR",
+                        "😢 MISI GAGAL (semua profile gagal/form tutup)! Single-Run selesai, bot berhenti otomatis."
+                    )
                 }
+            } catch (ce: CancellationException) {
+                _botMoodState.value = BotMoodState.IDLE
+                throw ce
+            } catch (t: Throwable) {
+                _botMoodState.value = BotMoodState.SAD
+                _lastMissionSummary.value = "ERROR • ${t.message?.take(40) ?: "Gagal"}"
+                appendLog("ERR", "😢 Error eksekusi misi: ${t.message ?: t.javaClass.simpleName}")
             } finally {
+                isWatcherArmedFast = false
                 _isBurstRunning.value = false
+                activeBurstJob = null
+                runCatching {
+                    withContext(NonCancellable) {
+                        settingsStore.setWatcherArmed(false)
+                    }
+                }
             }
         }
     }

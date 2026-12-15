@@ -43,6 +43,7 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         private const val CHANNEL_ID = "velorunner_imgui_hud"
         private const val NOTIFICATION_ID = 4001
         const val EXTRA_OPEN_PROFILE_ID = "extra_open_profile_id"
+        const val EXTRA_EXIT_APP = "extra_exit_app"
 
         fun start(context: Context) {
             val intent = Intent(context, ImGuiOverlayService::class.java)
@@ -152,6 +153,19 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                             startActivity(intent)
                         },
                         onCloseOverlay = {
+                            stopSelf()
+                        },
+                        onExitApp = {
+                            app.coordinator.stopWatcher()
+                            val exitIntent = Intent(this@ImGuiOverlayService, MainActivity::class.java).apply {
+                                addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                )
+                                putExtra(EXTRA_EXIT_APP, true)
+                            }
+                            runCatching { startActivity(exitIntent) }
                             stopSelf()
                         }
                     )

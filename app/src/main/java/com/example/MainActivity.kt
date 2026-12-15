@@ -20,11 +20,15 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.TableChart
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,8 +39,12 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,6 +61,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.service.ImGuiOverlayService
+import com.example.service.PermissionHelper
 import com.example.ui.navigation.CsvConfigRoute
 import com.example.ui.navigation.HudRoute
 import com.example.ui.navigation.LogsRoute
@@ -63,6 +72,7 @@ import com.example.ui.screens.HudDashboardScreen
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.ProfileBrowserScreen
 import com.example.ui.screens.ProfilesScreen
+import com.example.ui.theme.CoralRed
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.VeloRunnerTheme
 import com.example.ui.viewmodel.MainViewModel
@@ -75,6 +85,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra(ImGuiOverlayService.EXTRA_EXIT_APP, false) == true) {
+            viewModel.exitApp(this)
+            return
+        }
         enableEdgeToEdge()
         handleIntent(intent)
 
@@ -87,7 +101,8 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     isDarkTheme = settings.isDarkTheme,
                     pendingProfileId = openProfileId,
-                    onConsumedPendingProfile = { pendingOpenProfileId.value = null }
+                    onConsumedPendingProfile = { pendingOpenProfileId.value = null },
+                    onExitApp = { viewModel.exitApp(this@MainActivity) }
                 )
             }
         }
@@ -95,6 +110,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        PermissionHelper.requestNotificationListenerRebind(this)
         viewModel.refreshPermissionsWithRetry()
     }
 
@@ -108,6 +124,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra(ImGuiOverlayService.EXTRA_EXIT_APP, false)) {
+            viewModel.exitApp(this)
+            return
+        }
         handleIntent(intent)
     }
 
@@ -141,11 +161,13 @@ private fun VeloRunnerRoot(
     viewModel: MainViewModel,
     isDarkTheme: Boolean,
     pendingProfileId: Long?,
-    onConsumedPendingProfile: () -> Unit
+    onConsumedPendingProfile: () -> Unit,
+    onExitApp: () -> Unit
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = backStackEntry?.destination
+    var showExitConfirmDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingProfileId) {
         if (pendingProfileId != null && pendingProfileId > 0L) {
@@ -196,6 +218,16 @@ private fun VeloRunnerRoot(
                                     imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                                     contentDescription = "Ganti tema",
                                     tint = ElectricCyan
+                                )
+                            }
+                            IconButton(
+                                onClick = { showExitConfirmDialog = true },
+                                modifier = Modifier.testTag("exit_app_topbar_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PowerSettingsNew,
+                                    contentDescription = "Keluar Aplikasi",
+                                    tint = CoralRed
                                 )
                             }
                         },
@@ -267,7 +299,8 @@ private fun VeloRunnerRoot(
                         HudDashboardScreen(
                             viewModel = viewModel,
                             onNavigateToProfiles = { navigateTop(ProfilesRoute) },
-                            onNavigateToCsv = { navigateTop(CsvConfigRoute) }
+                            onNavigateToCsv = { navigateTop(CsvConfigRoute) },
+                            onRequestExitApp = { showExitConfirmDialog = true }
                         )
                     }
                     composable<ProfilesRoute> {
@@ -295,5 +328,31 @@ private fun VeloRunnerRoot(
                 }
             }
         }
+    }
+
+    if (showExitConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitConfirmDialog = false },
+            title = { Text("Keluar dari VeloRunner?") },
+            text = {
+                Text("Watcher dan popup ImGui akan dihentikan serta aplikasi ditutup sepenuhnya.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showExitConfirmDialog = false
+                        onExitApp()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralRed)
+                ) {
+                    Text("Keluar Aplikasi")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExitConfirmDialog = false }) {
+                    Text("Batal")
+                }
+            }
+        )
     }
 }
