@@ -24,6 +24,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.SavedStateRegistry
@@ -33,8 +34,11 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.MainActivity
 import com.example.R
 import com.example.VeloRunnerApp
+import com.example.engine.NonInteractiveFrameLayout
 import com.example.ui.overlay.ImGuiFloatingHud
 import com.example.ui.theme.VeloRunnerTheme
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
@@ -69,6 +73,7 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
 
     private lateinit var windowManager: WindowManager
     private var overlayView: ComposeView? = null
+    private var waWebKeeperView: NonInteractiveFrameLayout? = null
     private lateinit var windowParams: WindowManager.LayoutParams
 
     override fun onCreate() {
@@ -157,6 +162,7 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
                         },
                         onExitApp = {
                             app.coordinator.stopWatcher()
+                            app.coordinator.waWebHost.destroy()
                             val exitIntent = Intent(this@ImGuiOverlayService, MainActivity::class.java).apply {
                                 addFlags(
                                     Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -179,6 +185,7 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
             app.coordinator.setOverlayRunning(true)
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            startWaWebKeeperObserver(app, overlayType)
         } catch (t: Throwable) {
             app.coordinator.setOverlayRunning(false)
             app.coordinator.appendLog(
@@ -194,6 +201,61 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         }
     }
 
+    private fun startWaWebKeeperObserver(app: VeloRunnerApp, overlayType: Int) {
+        lifecycleScope.launch {
+            combine(
+                app.coordinator.waWebHost.isBootstrapped,
+                app.coordinator.settingsStore.settingsFlow
+            ) { bootstrapped, settings ->
+                bootstrapped || (settings.usesWaWebSource && settings.waWebWasLoggedIn)
+            }.collect { shouldKeepAlive ->
+                if (shouldKeepAlive) {
+                    ensureWaWebKeeperWindow(app, overlayType)
+                    app.coordinator.waWebHost.ensureInitialized()
+                } else {
+                    removeWaWebKeeperWindow(app)
+                }
+            }
+        }
+    }
+
+    private fun ensureWaWebKeeperWindow(app: VeloRunnerApp, overlayType: Int) {
+        if (waWebKeeperView != null) {
+            app.coordinator.waWebHost.setOverlayKeeperContainer(waWebKeeperView)
+            return
+        }
+        val metrics = resources.displayMetrics
+        val keeperParams = WindowManager.LayoutParams(
+            metrics.widthPixels.coerceAtLeast(1080),
+            metrics.heightPixels.coerceAtLeast(1920),
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = 0
+            alpha = 0f
+        }
+        val keeper = NonInteractiveFrameLayout(this)
+        runCatching {
+            windowManager.addView(keeper, keeperParams)
+            waWebKeeperView = keeper
+            app.coordinator.waWebHost.setOverlayKeeperContainer(keeper)
+        }
+    }
+
+    private fun removeWaWebKeeperWindow(app: VeloRunnerApp?) {
+        app?.coordinator?.waWebHost?.setOverlayKeeperContainer(null)
+        waWebKeeperView?.let { keeper ->
+            runCatching { windowManager.removeView(keeper) }
+        }
+        waWebKeeperView = null
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         return START_STICKY
     }
@@ -202,6 +264,8 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
 
     override fun onDestroy() {
         super.onDestroy()
+        val app = application as? VeloRunnerApp
+        removeWaWebKeeperWindow(app)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
@@ -210,7 +274,7 @@ class ImGuiOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Save
         }
         overlayView = null
         store.clear()
-        (application as? VeloRunnerApp)?.coordinator?.setOverlayRunning(false)
+        app?.coordinator?.setOverlayRunning(false)
     }
 
     private fun createNotificationChannel() {

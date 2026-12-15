@@ -72,6 +72,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isWaWebConnected: StateFlow<Boolean> = coordinator.isWaWebConnected
     val waWebStatusDetail: StateFlow<String> = coordinator.waWebStatusDetail
     val waWebScanResetSignal: StateFlow<Long> = coordinator.waWebScanResetSignal
+    val waWebHost = coordinator.waWebHost
     val isBurstRunning: StateFlow<Boolean> = coordinator.isBurstRunning
     val botMoodState: StateFlow<BotMoodState> = coordinator.botMoodState
     val lastMissionSummary: StateFlow<String> = coordinator.lastMissionSummary
@@ -165,6 +166,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exitApp(activity: Activity) {
         coordinator.stopWatcher()
+        coordinator.waWebHost.destroy()
         ImGuiOverlayService.stop(activity)
         activity.finishAndRemoveTask()
     }
@@ -256,19 +258,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onWaWebLinkCaptured(rawUrl: String, sender: String) {
-        val currentSettings = settings.value
-        val urls = if (currentSettings.onlyFormsGleLinks) {
-            LinkExtractor.extractGoogleFormLinks(rawUrl)
-        } else {
-            LinkExtractor.extractUrls(rawUrl)
-        }
-        urls.forEach { cleanUrl ->
-            coordinator.onWhatsAppLinkCaptured(
-                url = cleanUrl,
-                sender = sender.ifBlank { "WA Web" },
-                source = "WA_WEB"
-            )
-        }
+        coordinator.onWaWebLinkCaptured(rawUrl, sender)
     }
 
     fun setListenWhatsApp(enabled: Boolean) {

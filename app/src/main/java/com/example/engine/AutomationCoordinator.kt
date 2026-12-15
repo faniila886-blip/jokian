@@ -112,6 +112,18 @@ class AutomationCoordinator(
     private val _waWebScanResetSignal = MutableStateFlow(0L)
     val waWebScanResetSignal: StateFlow<Long> = _waWebScanResetSignal.asStateFlow()
 
+    val waWebHost: WaWebHostManager by lazy {
+        WaWebHostManager(
+            appContext = context.applicationContext,
+            onStatusChanged = { connected, detail ->
+                updateWaWebStatus(connected, detail)
+            },
+            onRawLinkCaptured = { rawUrl, sender ->
+                onWaWebLinkCaptured(rawUrl, sender)
+            }
+        )
+    }
+
     private val _isBurstRunning = MutableStateFlow(false)
     val isBurstRunning: StateFlow<Boolean> = _isBurstRunning.asStateFlow()
 
@@ -204,6 +216,25 @@ class AutomationCoordinator(
 
     fun requestWaWebImmediateScan() {
         _waWebScanResetSignal.value = System.currentTimeMillis()
+        waWebHost.triggerImmediateScan()
+    }
+
+    fun onWaWebLinkCaptured(rawUrl: String, sender: String) {
+        scope.launch(Dispatchers.IO) {
+            val currentSettings = settingsStore.settingsFlow.first()
+            val urls = if (currentSettings.onlyFormsGleLinks) {
+                LinkExtractor.extractGoogleFormLinks(rawUrl)
+            } else {
+                LinkExtractor.extractUrls(rawUrl)
+            }
+            urls.forEach { cleanUrl ->
+                onWhatsAppLinkCaptured(
+                    url = cleanUrl,
+                    sender = sender.ifBlank { "WA Web" },
+                    source = "WA_WEB"
+                )
+            }
+        }
     }
 
     fun appendLog(level: String, message: String) {

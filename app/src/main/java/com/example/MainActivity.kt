@@ -69,6 +69,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import android.view.ViewGroup
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.viewinterop.AndroidView
+import com.example.engine.NonInteractiveFrameLayout
 import com.example.service.ImGuiOverlayService
 import com.example.service.PermissionHelper
 import com.example.ui.navigation.CsvConfigRoute
@@ -120,10 +124,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.waWebHost.setMainActivityLifecycle(this, started = true)
+    }
+
     override fun onResume() {
         super.onResume()
         PermissionHelper.requestNotificationListenerRebind(this)
         viewModel.refreshPermissionsWithRetry()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.waWebHost.setMainActivityLifecycle(this, started = false)
+    }
+
+    override fun onDestroy() {
+        viewModel.waWebHost.setMainActivityLifecycle(null, started = false)
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -191,9 +210,11 @@ private fun VeloRunnerRoot(
     }
 
     val isWaWebTab = currentDest?.hasRoute<WaWebRoute>() == true
-    LaunchedEffect(isWaWebTab, settings.usesWaWebSource, settings.waWebWasLoggedIn) {
-        if (isWaWebTab || (settings.usesWaWebSource && settings.waWebWasLoggedIn)) {
+    val hostBootstrapped by viewModel.waWebHost.isBootstrapped.collectAsStateWithLifecycle()
+    LaunchedEffect(isWaWebTab, settings.usesWaWebSource, settings.waWebWasLoggedIn, hostBootstrapped) {
+        if (isWaWebTab || hostBootstrapped || (settings.usesWaWebSource && settings.waWebWasLoggedIn)) {
             waWebBootstrapped = true
+            viewModel.waWebHost.ensureInitialized()
         }
     }
 
@@ -366,20 +387,39 @@ private fun VeloRunnerRoot(
                     }
 
                     if (waWebBootstrapped && !isBrowserFullscreen) {
+                        DisposableEffect(Unit) {
+                            onDispose {
+                                viewModel.waWebHost.setActivityHiddenContainer(null)
+                            }
+                        }
+                        AndroidView(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(0f)
+                                .zIndex(-1f),
+                            factory = { ctx ->
+                                NonInteractiveFrameLayout(ctx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                    viewModel.waWebHost.setActivityHiddenContainer(this)
+                                }
+                            },
+                            update = { container ->
+                                viewModel.waWebHost.setActivityHiddenContainer(container)
+                            }
+                        )
+                    }
+
+                    if (isWaWebTab && !isBrowserFullscreen) {
                         WaWebScreen(
-                            isVisible = isWaWebTab,
+                            isVisible = true,
                             viewModel = viewModel,
                             onBackToHud = { navigateTop(HudRoute) },
-                            modifier = if (isWaWebTab) {
-                                Modifier
-                                    .fillMaxSize()
-                                    .zIndex(2f)
-                            } else {
-                                Modifier
-                                    .fillMaxSize()
-                                    .alpha(0f)
-                                    .zIndex(-1f)
-                            }
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(2f)
                         )
                     }
                 }
