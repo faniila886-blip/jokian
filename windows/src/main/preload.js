@@ -29,6 +29,13 @@ contextBridge.exposeInMainWorld('gformApi', {
   // CSV
   pickAndImportCsv: () => ipcRenderer.invoke('csv:pick-import'),
   importCsvText: (fileName, text) => ipcRenderer.invoke('csv:import-text', fileName, text),
+  inspectCsvLink: (url, authOption) => ipcRenderer.invoke('csv:inspect-link', url, authOption),
+  importCsvLinkItems: (payload) => ipcRenderer.invoke('csv:import-link-items', payload),
+  onCsvLinkProgress: (cb) => {
+    const handler = (_event, info) => cb(info);
+    ipcRenderer.on('csv:import-link-progress', handler);
+    return () => ipcRenderer.removeListener('csv:import-link-progress', handler);
+  },
   getCsvRawText: (datasetId) => ipcRenderer.invoke('csv:get-raw-text', datasetId),
   updateCsvDatasetRaw: (datasetId, newName, rawText) => ipcRenderer.invoke('csv:update-raw', datasetId, newName, rawText),
   deleteCsvDataset: (datasetId) => ipcRenderer.invoke('csv:delete-dataset', datasetId),
@@ -57,5 +64,6 @@ contextBridge.exposeInMainWorld('gformApi', {
   openMainWindow: () => ipcRenderer.invoke('app:show-main'),
   minimizeMainWindow: () => ipcRenderer.invoke('app:minimize-main'),
   exitApp: () => ipcRenderer.invoke('app:exit'),
-  copyText: (text) => ipcRenderer.invoke('app:copy-text', text)
+  copyText: (text) => ipcRenderer.invoke('app:copy-text', text),
+  readClipboard: () => ipcRenderer.invoke('app:read-clipboard')
 });

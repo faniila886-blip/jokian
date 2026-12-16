@@ -18,13 +18,18 @@ import com.example.data.repository.WaLinkSourceMode
 import com.example.engine.BotMoodState
 import com.example.engine.CaughtLinkEvent
 import com.example.engine.ConsoleLine
+import com.example.engine.CsvLinkAuthMode
+import com.example.engine.CsvLinkImporter
 import com.example.engine.CsvParser
 import com.example.engine.LinkExtractor
 import com.example.engine.ProfileRunState
 import com.example.engine.ProfileWebViewHelper
+import com.example.engine.RemoteCsvInspectResult
+import com.example.engine.RemoteCsvItem
 import com.example.engine.ReportExporter
 import com.example.service.ImGuiOverlayService
 import com.example.service.PermissionHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,12 +38,35 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class PermissionStatus(
     val canDrawOverlays: Boolean = false,
     val isWaNotificationAccessEnabled: Boolean = false,
     val isWaAccessibilityEnabled: Boolean = false,
     val hasPostNotifications: Boolean = true
+)
+
+data class CsvLinkImportFailure(
+    val fileName: String,
+    val error: String
+)
+
+data class CsvLinkImportSummary(
+    val createdCount: Int,
+    val updatedCount: Int,
+    val firstDatasetId: Long,
+    val singleFileName: String? = null,
+    val singleRowCount: Int = 0,
+    val failed: List<CsvLinkImportFailure> = emptyList()
+)
+
+data class CsvLinkImportUiState(
+    val isBusy: Boolean = false,
+    val statusMessage: String = "",
+    val errorMessage: String? = null,
+    val inspected: RemoteCsvInspectResult? = null,
+    val summary: CsvLinkImportSummary? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -82,6 +110,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _permissions = MutableStateFlow(PermissionStatus())
     val permissions: StateFlow<PermissionStatus> = _permissions.asStateFlow()
+
+    private val _csvLinkImportState = MutableStateFlow(CsvLinkImportUiState())
+    val csvLinkImportState: StateFlow<CsvLinkImportUiState> = _csvLinkImportState.asStateFlow()
 
     private var retryRefreshJob: Job? = null
     private var appOpsManager: AppOpsManager? = null
@@ -350,6 +381,262 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             onResult(result.first, result.second)
         }
+    }
+
+    fun resetCsvLinkImportState() {
+        if (!_csvLinkImportState.value.isBusy) {
+            _csvLinkImportState.value = CsvLinkImportUiState()
+        }
+    }
+
+    fun clearCsvLinkInspected() {
+        if (!_csvLinkImportState.value.isBusy) {
+            _csvLinkImportState.value = CsvLinkImportUiState()
+        }
+    }
+
+    private suspend fun resolveCsvLinkAuth(authOption: String): Pair<String, CsvLinkAuthMode> {
+        val raw = authOption.trim()
+        if (raw == "public") return "" to CsvLinkAuthMode.PUBLIC
+        if (raw.isNotEmpty() && raw != "auto") {
+            val id = raw.toLongOrNull()
+            val prof = id?.let { repository.getProfileById(it) }
+            val ck = prof?.let {
+                ProfileWebViewHelper.extractGoogleCookies(it, readLiveCookieStore = false).fullCookieHeader
+            }.orEmpty()
+            return ck to CsvLinkAuthMode.PROFILE
+        }
+        val all = repository.getAllProfilesOnce()
+        val candidate = all.firstOrNull { it.isEnabledForBurst && it.hasSapisidAuth() }
+            ?: all.firstOrNull { it.hasSapisidAuth() }
+            ?: all.firstOrNull { it.capturedCookies.isNotBlank() }
+        val ck = candidate?.let {
+            ProfileWebViewHelper.extractGoogleCookies(it, readLiveCookieStore = false).fullCookieHeader
+        }.orEmpty()
+        return ck to CsvLinkAuthMode.AUTO
+    }
+
+    private fun hasRecognizedCsvValues(rows: List<CsvRowEntity>): Boolean {
+        return rows.any {
+            it.email.isNotBlank() || it.nama.isNotBlank() || it.nomor.isNotBlank() || it.fotoKendaraan.isNotBlank()
+        }
+    }
+
+    fun inspectCsvLink(rawUrl: String, authOption: String, overwriteExisting: Boolean) {
+        if (_csvLinkImportState.value.isBusy) return
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) {
+            _csvLinkImportState.value = CsvLinkImportUiState(
+                errorMessage = "Masukkan link folder/file Google Drive atau URL CSV terlebih dahulu."
+            )
+            return
+        }
+        viewModelScope.launch {
+            _csvLinkImportState.value = CsvLinkImportUiState(
+                isBusy = true,
+                statusMessage = if (CsvLinkImporter.looksLikeFolderUrl(trimmed)) {
+                    "Memindai isi folder Google Drive..."
+                } else {
+                    "Memeriksa link & mengunduh CSV..."
+                }
+            )
+            coordinator.appendLog("INFO", "Memeriksa link CSV / Google Drive: $trimmed")
+            val (cookieHeader, authMode) = resolveCsvLinkAuth(authOption)
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    CsvLinkImporter.inspectSource(trimmed, cookieHeader, authMode)
+                }
+            }
+            result.onFailure { err ->
+                val msg = err.message ?: "Gagal memeriksa link CSV."
+                coordinator.appendLog("ERR", "Impor CSV via link gagal: $msg")
+                _csvLinkImportState.value = CsvLinkImportUiState(errorMessage = msg)
+            }.onSuccess { inspected ->
+                if (inspected.normalizedUrl.isNotBlank()) {
+                    settingsStore.setLastCsvImportUrl(inspected.normalizedUrl)
+                }
+                if (inspected.isFolder) {
+                    val skippedNote = if (inspected.skippedCount > 0) {
+                        " (${inspected.skippedCount} file non-CSV dilewati)"
+                    } else ""
+                    coordinator.appendLog(
+                        "OK",
+                        "Folder '${inspected.folderName}': ditemukan ${inspected.files.size} file CSV/Sheet$skippedNote."
+                    )
+                    _csvLinkImportState.value = CsvLinkImportUiState(
+                        isBusy = false,
+                        inspected = inspected
+                    )
+                } else {
+                    performImportRemoteCsvItems(
+                        items = inspected.files,
+                        sourceUrl = inspected.normalizedUrl.ifBlank { trimmed },
+                        cookieHeader = cookieHeader,
+                        authMode = authMode,
+                        overwriteExisting = overwriteExisting,
+                        keepInspected = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun importRemoteCsvItems(
+        items: List<RemoteCsvItem>,
+        sourceUrl: String,
+        authOption: String,
+        overwriteExisting: Boolean
+    ) {
+        if (_csvLinkImportState.value.isBusy) return
+        if (items.isEmpty()) {
+            _csvLinkImportState.value = _csvLinkImportState.value.copy(
+                errorMessage = "Pilih minimal 1 file CSV terlebih dahulu."
+            )
+            return
+        }
+        val currentInspected = _csvLinkImportState.value.inspected
+        viewModelScope.launch {
+            val (cookieHeader, authMode) = resolveCsvLinkAuth(authOption)
+            performImportRemoteCsvItems(
+                items = items,
+                sourceUrl = sourceUrl.trim(),
+                cookieHeader = cookieHeader,
+                authMode = authMode,
+                overwriteExisting = overwriteExisting,
+                keepInspected = currentInspected
+            )
+        }
+    }
+
+    private suspend fun performImportRemoteCsvItems(
+        items: List<RemoteCsvItem>,
+        sourceUrl: String,
+        cookieHeader: String,
+        authMode: CsvLinkAuthMode,
+        overwriteExisting: Boolean,
+        keepInspected: RemoteCsvInspectResult?
+    ) {
+        if (sourceUrl.isNotBlank()) {
+            settingsStore.setLastCsvImportUrl(sourceUrl)
+        }
+        var createdCount = 0
+        var updatedCount = 0
+        var firstDatasetId = 0L
+        var singleFileName: String? = null
+        var singleRowCount = 0
+        val failed = mutableListOf<CsvLinkImportFailure>()
+        val authProfile = repository.getEnabledProfiles().firstOrNull { it.hasSapisidAuth() }
+
+        for ((idx, item) in items.withIndex()) {
+            val label = item.displayName.ifBlank { item.name }.ifBlank { "File #${idx + 1}" }
+            _csvLinkImportState.value = CsvLinkImportUiState(
+                isBusy = true,
+                statusMessage = if (items.size == 1) {
+                    "Mengunduh $label..."
+                } else {
+                    "Mengunduh (${idx + 1}/${items.size}): $label..."
+                },
+                inspected = keepInspected
+            )
+            val downloadRes = runCatching {
+                withContext(Dispatchers.IO) {
+                    CsvLinkImporter.downloadCsvItem(item, cookieHeader, authMode)
+                }
+            }
+            val downloaded = downloadRes.getOrNull()
+            if (downloaded == null) {
+                val msg = downloadRes.exceptionOrNull()?.message ?: "Gagal mengunduh file."
+                coordinator.appendLog("ERR", "Gagal impor '$label': $msg")
+                failed.add(CsvLinkImportFailure(label, msg))
+                continue
+            }
+
+            val parsed = CsvParser.parse(downloaded.text)
+            if (parsed.isEmpty()) {
+                val msg = "CSV kosong atau kurang dari 2 baris (butuh header + minimal 1 baris data)."
+                coordinator.appendLog("ERR", "CSV '${downloaded.fileName}': $msg")
+                failed.add(CsvLinkImportFailure(downloaded.fileName, msg))
+                continue
+            }
+            if (!hasRecognizedCsvValues(parsed)) {
+                val msg = "Header kolom tidak dikenali (butuh minimal salah satu: EMAIL, NAMA, NOMOR / PLAT, FOTO KENDARAAN)."
+                coordinator.appendLog("ERR", "CSV '${downloaded.fileName}' ditolak: $msg")
+                failed.add(CsvLinkImportFailure(downloaded.fileName, msg))
+                continue
+            }
+
+            val (datasetId, wasUpdated) = repository.upsertCsvDataset(
+                name = downloaded.fileName,
+                parsedRows = parsed,
+                overwriteExisting = overwriteExisting
+            )
+            if (wasUpdated) {
+                updatedCount++
+                coordinator.appendLog("OK", "CSV diperbarui (${downloaded.fileName}): ${parsed.size} baris (assignment profile tetap aman).")
+                if (settings.value.activeCsvDatasetId == datasetId &&
+                    settings.value.currentCsvIndex >= parsed.size
+                ) {
+                    settingsStore.setCurrentCsvIndex((parsed.size - 1).coerceAtLeast(0))
+                }
+            } else {
+                createdCount++
+                val totalDs = repository.getCsvDatasetsOnce().size
+                coordinator.appendLog("OK", "CSV ditambahkan (${downloaded.fileName}): ${parsed.size} baris siap (Total CSV: $totalDs).")
+                if (settings.value.activeCsvDatasetId == 0L || totalDs == 1) {
+                    settingsStore.setActiveCsvDatasetId(datasetId)
+                    settingsStore.setCurrentCsvIndex(0)
+                }
+            }
+            settingsStore.setLastCsvFileName(downloaded.fileName)
+            if (firstDatasetId == 0L) firstDatasetId = datasetId
+            if (items.size == 1) {
+                singleFileName = downloaded.fileName
+                singleRowCount = parsed.size
+            }
+            if (items.size <= 3) {
+                coordinator.prewarmPhotoForRow(parsed.first(), authProfile)
+            }
+        }
+
+        val totalOk = createdCount + updatedCount
+        if (items.size > 3 && totalOk > 0) {
+            val activeDsId = settings.value.activeCsvDatasetId.takeIf { it > 0L } ?: firstDatasetId
+            val rows = repository.getCsvRowsForDataset(activeDsId)
+            rows.getOrNull(settings.value.currentCsvIndex)?.let { coordinator.prewarmPhotoForRow(it, authProfile) }
+        }
+        if (totalOk > 0) {
+            val failNote = if (failed.isNotEmpty()) ", ${failed.size} gagal" else ""
+            coordinator.appendLog(
+                "OK",
+                "Selesai impor via link: $totalOk berhasil ($createdCount baru, $updatedCount diperbarui)$failNote."
+            )
+        }
+
+        val errorText = when {
+            totalOk == 0 && failed.size == 1 -> failed.first().error
+            totalOk == 0 && failed.isNotEmpty() -> failed.joinToString("\n") { "• ${it.fileName}: ${it.error}" }
+            totalOk > 0 && failed.isNotEmpty() -> buildString {
+                append("$totalOk berhasil ($createdCount baru, $updatedCount diperbarui), ${failed.size} gagal:\n")
+                append(failed.joinToString("\n") { "• ${it.fileName}: ${it.error}" })
+            }
+            else -> null
+        }
+
+        _csvLinkImportState.value = CsvLinkImportUiState(
+            isBusy = false,
+            errorMessage = errorText,
+            inspected = keepInspected,
+            summary = if (totalOk > 0) {
+                CsvLinkImportSummary(
+                    createdCount = createdCount,
+                    updatedCount = updatedCount,
+                    firstDatasetId = firstDatasetId,
+                    singleFileName = singleFileName,
+                    singleRowCount = singleRowCount,
+                    failed = failed
+                )
+            } else null
+        )
     }
 
     fun updateCsvRow(row: CsvRowEntity) {

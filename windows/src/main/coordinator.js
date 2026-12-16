@@ -7,6 +7,7 @@ const { extractGoogleFormLinks, extractUrls } = require('./linkExtractor');
 const { PhotoCompressor } = require('./photoCompressor');
 const { GoogleFormApiEngine } = require('./formEngine');
 const csvParser = require('./csvParser');
+const { inspectCsvSource, downloadCsvItem } = require('./csvLinkImporter');
 
 function pad(n, w = 2) {
   return String(n).padStart(w, '0');
@@ -548,24 +549,185 @@ class AutomationCoordinator {
   }
 
   // CSV Helpers
-  importCsvText(fileName, text) {
+  hasRecognizedCsvValues(parsedRows) {
+    return parsedRows.some(
+      (r) =>
+        (r.email && r.email.trim()) ||
+        (r.nama && r.nama.trim()) ||
+        (r.nomor && r.nomor.trim()) ||
+        (r.fotoKendaraan && r.fotoKendaraan.trim())
+    );
+  }
+
+  importCsvText(fileName, text, options = {}) {
+    const overwriteExisting = Boolean(options.overwriteExisting);
+    const shouldBroadcast = options.broadcast !== false;
+    const prewarm = options.prewarm !== false;
+    const cleanName = String(fileName || 'data.csv').trim() || 'data.csv';
+
     const parsed = csvParser.parse(text);
     if (parsed.length === 0) {
-      this.appendLog('ERR', `CSV '${fileName}' kosong atau format kolom tidak valid.`);
-      return { ok: false, count: 0 };
+      this.appendLog('ERR', `CSV '${cleanName}' kosong atau format kolom tidak valid.`);
+      return { ok: false, count: 0, error: 'CSV kosong atau kurang dari 2 baris (butuh header + minimal 1 baris data).' };
     }
-    const ds = this.store.addCsvDataset(fileName, parsed);
-    const all = this.store.getCsvDatasets();
+    if (options.strictHeaders && !this.hasRecognizedCsvValues(parsed)) {
+      this.appendLog('ERR', `CSV '${cleanName}' ditolak: header kolom tidak dikenali (butuh EMAIL / NAMA / NOMOR / FOTO).`);
+      return { ok: false, count: 0, error: 'Header kolom tidak dikenali (butuh minimal salah satu: EMAIL, NAMA, NOMOR / PLAT, FOTO KENDARAAN).' };
+    }
+
+    const existingList = this.store.getCsvDatasets();
+    const existingMatch = overwriteExisting
+      ? existingList.find((d) => String(d.name || '').trim().toLowerCase() === cleanName.toLowerCase())
+      : null;
+
+    let ds;
+    let action;
+    if (existingMatch) {
+      ds = this.store.updateCsvDatasetRaw(existingMatch.id, cleanName, parsed);
+      action = 'updated';
+      this.appendLog('OK', `CSV diperbarui (${ds.name}): ${parsed.length} baris (assignment profile tetap aman).`);
+    } else {
+      ds = this.store.addCsvDataset(cleanName, parsed);
+      action = 'created';
+      const all = this.store.getCsvDatasets();
+      this.appendLog('OK', `CSV ditambahkan (${ds.name}): ${parsed.length} baris siap (Total CSV: ${all.length}).`);
+    }
+
+    const allAfter = this.store.getCsvDatasets();
     const settings = this.store.getSettings();
-    if (!settings.activeCsvDatasetId || all.length === 1) {
+    if (!settings.activeCsvDatasetId || allAfter.length === 1) {
       this.store.updateSettings({ activeCsvDatasetId: ds.id, currentCsvIndex: 0 });
     }
     this.store.updateSettings({ lastCsvFileName: ds.name });
-    this.appendLog('OK', `CSV ditambahkan (${ds.name}): ${parsed.length} baris siap (Total CSV: ${all.length}).`);
-    const prof = this.store.getEnabledProfiles().find((p) => hasSapisidAuth(p));
-    this.prewarmPhotoForRow(parsed[0], prof);
+
+    if (prewarm) {
+      const prof = this.store.getEnabledProfiles().find((p) => hasSapisidAuth(p));
+      this.prewarmPhotoForRow(parsed[0], prof);
+    }
+    if (shouldBroadcast) {
+      this.scheduleBroadcast(true);
+    }
+    return { ok: true, count: parsed.length, datasetId: ds.id, fileName: ds.name, action };
+  }
+
+  resolveCsvLinkAuth(authOption) {
+    const raw = String(authOption ?? 'auto').trim();
+    if (raw === 'public') return { cookieHeader: '', authMode: 'public' };
+    if (raw && raw !== 'auto') {
+      const prof = this.store.getProfileById(Number(raw));
+      const ck = prof ? extractCookiesFromProfile(prof).fullCookieHeader : '';
+      return { cookieHeader: ck, authMode: 'profile' };
+    }
+    // 'auto': pick first enabled profile with auth cookies, else any profile with cookies
+    const profiles = this.store.getProfiles();
+    const candidate =
+      profiles.find((p) => p.isEnabledForBurst && hasSapisidAuth(p)) ||
+      profiles.find((p) => hasSapisidAuth(p)) ||
+      profiles.find((p) => p.capturedCookies && p.capturedCookies.trim()) ||
+      null;
+    const ck = candidate ? extractCookiesFromProfile(candidate).fullCookieHeader : '';
+    return { cookieHeader: ck, authMode: 'auto' };
+  }
+
+  async inspectCsvLink(rawUrl, authOption = 'auto') {
+    const { cookieHeader, authMode } = this.resolveCsvLinkAuth(authOption);
+    this.appendLog('INFO', `Memeriksa link CSV / Google Drive: ${String(rawUrl || '').trim()}`);
+    try {
+      const result = await inspectCsvSource(rawUrl, cookieHeader, authMode);
+      if (result.normalizedUrl) {
+        this.store.updateSettings({ lastCsvImportUrl: result.normalizedUrl });
+        this.scheduleBroadcast();
+      }
+      if (result.isFolder) {
+        this.appendLog(
+          'OK',
+          `Folder '${result.folderName}': ditemukan ${result.files.length} file CSV/Sheet${result.skippedCount > 0 ? ` (${result.skippedCount} file non-CSV dilewati)` : ''}.`
+        );
+      }
+      return { ok: true, ...result };
+    } catch (err) {
+      const msg = err?.message || 'Gagal memeriksa link CSV.';
+      this.appendLog('ERR', `Impor CSV via link gagal: ${msg}`);
+      return { ok: false, error: msg };
+    }
+  }
+
+  async importCsvItemsFromLink({ items, sourceUrl, authOption = 'auto', overwriteExisting = true } = {}, onProgress) {
+    const list = Array.isArray(items) ? items : [];
+    if (list.length === 0) {
+      return { ok: false, error: 'Tidak ada file yang dipilih.', imported: [], failed: [] };
+    }
+    if (sourceUrl && String(sourceUrl).trim()) {
+      this.store.updateSettings({ lastCsvImportUrl: String(sourceUrl).trim() });
+    }
+
+    const { cookieHeader, authMode } = this.resolveCsvLinkAuth(authOption);
+    const imported = [];
+    const failed = [];
+    let createdCount = 0;
+    let updatedCount = 0;
+    let firstDatasetId = 0;
+
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      const label = item.displayName || item.name || `File #${i + 1}`;
+      if (typeof onProgress === 'function') {
+        onProgress({ index: i + 1, total: list.length, fileName: label });
+      }
+      try {
+        const downloaded = await downloadCsvItem(item, cookieHeader, authMode);
+        const res = this.importCsvText(downloaded.fileName, downloaded.text, {
+          overwriteExisting: Boolean(overwriteExisting),
+          strictHeaders: true,
+          broadcast: false,
+          prewarm: list.length <= 3
+        });
+        if (res.ok) {
+          imported.push({
+            fileName: res.fileName,
+            datasetId: res.datasetId,
+            count: res.count,
+            action: res.action
+          });
+          if (res.action === 'updated') updatedCount++;
+          else createdCount++;
+          if (!firstDatasetId) firstDatasetId = res.datasetId;
+        } else {
+          failed.push({ fileName: downloaded.fileName || label, error: res.error || 'Format CSV tidak valid.' });
+        }
+      } catch (err) {
+        const msg = err?.message || 'Gagal mengunduh file.';
+        this.appendLog('ERR', `Gagal impor '${label}': ${msg}`);
+        failed.push({ fileName: label, error: msg });
+      }
+    }
+
+    // Prewarm the currently active row once for large batches
+    if (list.length > 3 && imported.length > 0) {
+      const settings = this.store.getSettings();
+      const rows = this.store.getCsvRowsForDataset(settings.activeCsvDatasetId || firstDatasetId);
+      const prof = this.store.getEnabledProfiles().find((p) => hasSapisidAuth(p));
+      if (rows[settings.currentCsvIndex]) {
+        this.prewarmPhotoForRow(rows[settings.currentCsvIndex], prof);
+      }
+    }
+
+    if (imported.length > 0) {
+      this.appendLog(
+        'OK',
+        `Selesai impor via link: ${imported.length} berhasil (${createdCount} baru, ${updatedCount} diperbarui)${failed.length > 0 ? `, ${failed.length} gagal` : ''}.`
+      );
+    }
     this.scheduleBroadcast(true);
-    return { ok: true, count: parsed.length, datasetId: ds.id };
+    return {
+      ok: imported.length > 0,
+      createdCount,
+      updatedCount,
+      firstDatasetId,
+      imported,
+      failed,
+      error: imported.length === 0 ? (failed[0]?.error || 'Semua file gagal diimpor.') : ''
+    };
   }
 
   updateCsvDatasetFromText(datasetId, newName, rawText) {

@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -91,8 +92,10 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
     val allCsvRows by viewModel.csvRows.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val csvLinkImportState by viewModel.csvLinkImportState.collectAsStateWithLifecycle()
 
     var showPasteDialog by remember { mutableStateOf(false) }
+    var showImportLinkDialog by remember { mutableStateOf(false) }
     var editingDataset by remember { mutableStateOf<CsvDatasetEntity?>(null) }
     var editingRow by remember { mutableStateOf<CsvRowEntity?>(null) }
     var addingRowToDatasetId by remember { mutableStateOf<Long?>(null) }
@@ -226,6 +229,25 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
                                 Text("Paste CSV")
                             }
                         }
+
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.resetCsvLinkImportState()
+                                showImportLinkDialog = true
+                            },
+                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("import_csv_link_btn")
+                        ) {
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Import via Link / Google Drive",
+                                color = ElectricCyan,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
@@ -247,7 +269,7 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
                         ) {
                             Text("Belum Ada Daftar CSV", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "Tekan Tambah CSV atau Paste CSV. Anda bisa mengimpor banyak file CSV untuk masing-masing profile Google.",
+                                text = "Tekan Tambah CSV, Paste CSV, atau Import via Link / Google Drive untuk mengambil banyak file CSV sekaligus.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -589,6 +611,32 @@ fun CsvConfigScreen(viewModel: MainViewModel) {
                         Toast.makeText(context, "Format CSV tidak valid.", Toast.LENGTH_SHORT).show()
                     }
                 }
+            }
+        )
+    }
+
+    if (showImportLinkDialog) {
+        CsvImportLinkDialog(
+            initialUrl = settings.lastCsvImportUrl,
+            profiles = profiles,
+            existingDatasets = csvDatasets,
+            state = csvLinkImportState,
+            onUrlEdited = { viewModel.clearCsvLinkInspected() },
+            onInspect = { url, authOption, overwrite ->
+                viewModel.inspectCsvLink(url, authOption, overwrite)
+            },
+            onImportItems = { items, sourceUrl, authOption, overwrite ->
+                viewModel.importRemoteCsvItems(items, sourceUrl, authOption, overwrite)
+            },
+            onCompleted = { firstId, message ->
+                if (firstId > 0L) inspectedDatasetId = firstId
+                showImportLinkDialog = false
+                viewModel.resetCsvLinkImportState()
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            },
+            onDismiss = {
+                showImportLinkDialog = false
+                viewModel.resetCsvLinkImportState()
             }
         )
     }

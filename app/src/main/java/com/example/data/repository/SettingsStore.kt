@@ -68,7 +68,8 @@ data class AppSettings(
     val isDarkTheme: Boolean = true,
     val lastFormUrl: String = "",
     val lastHrefMatched: String = "",
-    val lastCsvFileName: String = ""
+    val lastCsvFileName: String = "",
+    val lastCsvImportUrl: String = ""
 ) {
     val spamIntervalLabel: String
         get() = if (spamIntervalMinMs == spamIntervalMaxMs) {
@@ -113,6 +114,7 @@ class SettingsStore(private val context: Context) {
         val LAST_FORM_URL = stringPreferencesKey("last_form_url")
         val LAST_HREF_MATCHED = stringPreferencesKey("last_href_matched")
         val LAST_CSV_FILENAME = stringPreferencesKey("last_csv_filename")
+        val LAST_CSV_IMPORT_URL = stringPreferencesKey("last_csv_import_url")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -142,7 +144,8 @@ class SettingsStore(private val context: Context) {
             isDarkTheme = prefs[Keys.DARK_THEME] ?: true,
             lastFormUrl = prefs[Keys.LAST_FORM_URL] ?: "",
             lastHrefMatched = prefs[Keys.LAST_HREF_MATCHED] ?: "",
-            lastCsvFileName = prefs[Keys.LAST_CSV_FILENAME] ?: ""
+            lastCsvFileName = prefs[Keys.LAST_CSV_FILENAME] ?: "",
+            lastCsvImportUrl = prefs[Keys.LAST_CSV_IMPORT_URL] ?: ""
         )
     }
 
@@ -228,5 +231,9 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setLastCsvFileName(name: String) {
         context.dataStore.edit { it[Keys.LAST_CSV_FILENAME] = name }
+    }
+
+    suspend fun setLastCsvImportUrl(url: String) {
+        context.dataStore.edit { it[Keys.LAST_CSV_IMPORT_URL] = url.trim() }
     }
 }

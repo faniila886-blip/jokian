@@ -28,7 +28,8 @@ const DEFAULT_SETTINGS = {
   minimizeToTray: true,
   lastFormUrl: '',
   lastHrefMatched: '',
-  lastCsvFileName: ''
+  lastCsvFileName: '',
+  lastCsvImportUrl: ''
 };
 
 function resolveUserAgent(profile) {

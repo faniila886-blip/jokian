@@ -1,4 +1,4 @@
-name: Build & Release Android APK
+name: Build & Release Android APK + Windows EXE
 
 on:
   push:
@@ -18,8 +18,39 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    name: Prepare Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+    steps:
+      - name: Determine Release Tag & Version
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG// /}" ]]; then
+            TAG="$(echo "$INPUT_TAG" | xargs)"
+          else
+            TAG="v1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          VER="${TAG#v}"
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            VER="1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          VER_CODE=$((100 + GITHUB_RUN_NUMBER))
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+
   build-apk:
-    name: Build APK & Publish Release
+    name: Build Android APK
+    needs: prepare
     runs-on: ubuntu-latest
 
     steps:
@@ -38,19 +69,6 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Determine Release Tag
-        id: meta
-        shell: bash
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${{ inputs.tag_name }}" ]]; then
-            TAG="${{ inputs.tag_name }}"
-          else
-            TAG="v1.0.${GITHUB_RUN_NUMBER}"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-
       - name: Prepare Debug Keystore
         shell: bash
         run: |
@@ -66,10 +84,10 @@ jobs:
 
       - name: Build Debug APK
         shell: bash
+        env:
+          VER_CODE: ${{ needs.prepare.outputs.version_code }}
+          VER_NAME: ${{ needs.prepare.outputs.version }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          VER_CODE=$((100 + GITHUB_RUN_NUMBER))
-          VER_NAME="${TAG#v}"
           ./gradlew assembleDebug --no-daemon \
             -PappVersionCode="${VER_CODE}" \
             -PappVersionName="${VER_NAME}"
@@ -80,11 +98,10 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VER_CODE: ${{ needs.prepare.outputs.version_code }}
+          VER_NAME: ${{ needs.prepare.outputs.version }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            TAG="${{ steps.meta.outputs.tag }}"
-            VER_CODE=$((100 + GITHUB_RUN_NUMBER))
-            VER_NAME="${TAG#v}"
             echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
             export KEYSTORE_PATH="$GITHUB_WORKSPACE/my-upload-key.jks"
             ./gradlew assembleRelease --no-daemon \
@@ -96,16 +113,17 @@ jobs:
 
       - name: Collect APK Outputs
         shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           mkdir -p release-apks
-          TAG="${{ steps.meta.outputs.tag }}"
 
           if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
-            cp app/build/outputs/apk/debug/app-debug.apk "release-apks/VeloRunner-${TAG}-debug.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "release-apks/GForm-Joki-${TAG}-debug.apk"
           fi
 
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk "release-apks/VeloRunner-${TAG}-release.apk"
+            cp app/build/outputs/apk/release/app-release.apk "release-apks/GForm-Joki-${TAG}-release.apk"
           fi
 
           ls -lh release-apks/
@@ -113,16 +131,96 @@ jobs:
       - name: Upload APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VeloRunner-${{ steps.meta.outputs.tag }}-apks
+          name: GForm-Joki-android-apks
           path: release-apks/*.apk
           if-no-files-found: error
 
-      - name: Create GitHub Release & Attach APK
+  build-windows:
+    name: Build Windows EXE (Setup & Portable)
+    needs: prepare
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set package version
+        working-directory: windows
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          npm version "$env:APP_VERSION" --no-git-tag-version --allow-same-version
+
+      - name: Install dependencies
+        working-directory: windows
+        shell: pwsh
+        run: |
+          npm install --no-audit --no-fund
+
+      - name: Build Windows EXE (NSIS + Portable)
+        working-directory: windows
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm run build:win
+
+      - name: List built EXE files
+        working-directory: windows
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\*.exe | Select-Object Name, Length
+
+      - name: Upload Windows EXE Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GForm-Joki-windows-exes
+          path: windows/dist/*.exe
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Combined GitHub Release (APK + EXE)
+    needs: [prepare, build-apk, build-windows]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Android APK Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: GForm-Joki-android-apks
+          path: release-assets
+
+      - name: Download Windows EXE Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: GForm-Joki-windows-exes
+          path: release-assets
+
+      - name: List Combined Release Assets
+        shell: bash
+        run: ls -lh release-assets/
+
+      - name: Create GitHub Release & Attach APK + EXE
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: VeloRunner ${{ steps.meta.outputs.tag }}
-          files: release-apks/*.apk
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: GForm Joki ${{ needs.prepare.outputs.tag }} (Android & Windows)
+          body: |
+            Build otomatis **GForm Joki** by Rich (WA: 085155369470) — **Android APK & Windows EXE**.
+
+            ### Android
+            - **`GForm-Joki-*-debug.apk`**: APK siap pasang/update (signature & `applicationId` konsisten dengan versi sebelumnya).
+
+            ### Windows (64-bit)
+            - **`GForm-Joki-Setup-*-x64.exe`**: Installer standar Windows (membuat shortcut Desktop & Start Menu).
+            - **`GForm-Joki-Portable-*-x64.exe`**: Versi portabel, langsung dijalankan tanpa instalasi.
+          files: release-assets/*
           generate_release_notes: true
           draft: false
           prerelease: false

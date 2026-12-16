@@ -473,6 +473,15 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('csv:import-text', (_ev, fileName, text) => coordinator.importCsvText(fileName, text));
+  ipcMain.handle('csv:inspect-link', (_ev, url, authOption) => coordinator.inspectCsvLink(url, authOption));
+  ipcMain.handle('csv:import-link-items', (ev, payload) => {
+    const sender = ev.sender;
+    return coordinator.importCsvItemsFromLink(payload || {}, (progress) => {
+      if (sender && !sender.isDestroyed()) {
+        sender.send('csv:import-link-progress', progress);
+      }
+    });
+  });
   ipcMain.handle('csv:get-raw-text', (_ev, datasetId) => coordinator.getCsvDatasetRawText(datasetId));
   ipcMain.handle('csv:update-raw', (_ev, datasetId, newName, rawText) => coordinator.updateCsvDatasetFromText(datasetId, newName, rawText));
 
@@ -603,6 +612,9 @@ function registerIpcHandlers() {
   ipcMain.handle('app:minimize-main', () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize(); return { ok: true }; });
   ipcMain.handle('app:exit', () => { quitApplication(); return { ok: true }; });
   ipcMain.handle('app:copy-text', (_ev, text) => { clipboard.writeText(String(text || '')); return { ok: true }; });
+  ipcMain.handle('app:read-clipboard', () => {
+    try { return clipboard.readText() || ''; } catch { return ''; }
+  });
 }
 
 if (gotLock) {

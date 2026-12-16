@@ -103,6 +103,25 @@ class VeloRepository(
         return datasetId
     }
 
+    suspend fun upsertCsvDataset(
+        name: String,
+        parsedRows: List<CsvRowEntity>,
+        overwriteExisting: Boolean
+    ): Pair<Long, Boolean> {
+        val cleanName = name.trim().ifBlank { "data.csv" }
+        if (overwriteExisting) {
+            val match = csvDatasetDao.getAllOnce().firstOrNull {
+                it.name.trim().equals(cleanName, ignoreCase = true)
+            }
+            if (match != null) {
+                updateCsvDatasetRaw(match.id, cleanName, parsedRows)
+                return match.id to true
+            }
+        }
+        val newId = addCsvDataset(cleanName, parsedRows)
+        return newId to false
+    }
+
     suspend fun getCsvDatasetsOnce(): List<CsvDatasetEntity> = csvDatasetDao.getAllOnce()
 
     suspend fun getCsvRowsOnce(): List<CsvRowEntity> = csvRowDao.getAllOnce()

@@ -96,7 +96,16 @@
   }
 
   // Modal helpers
-  function openModal({ title, bodyNodes, footerNodes, wide = false }) {
+  let activeModalCleanup = null;
+  let modalLocked = false;
+
+  function openModal({ title, bodyNodes, footerNodes, wide = false, onClose = null }) {
+    if (activeModalCleanup) {
+      try { activeModalCleanup(); } catch { /* ignore */ }
+      activeModalCleanup = null;
+    }
+    activeModalCleanup = onClose;
+    modalLocked = false;
     const box = $('modalBox');
     box.classList.toggle('wide', Boolean(wide));
     $('modalTitle').textContent = title;
@@ -109,8 +118,14 @@
     $('modalBackdrop').classList.add('open');
   }
 
-  function closeModal() {
+  function closeModal(force = false) {
+    if (modalLocked && force !== true) return;
+    modalLocked = false;
     $('modalBackdrop').classList.remove('open');
+    if (activeModalCleanup) {
+      try { activeModalCleanup(); } catch { /* ignore */ }
+      activeModalCleanup = null;
+    }
   }
 
   function openAddProfileModal() {
@@ -222,6 +237,372 @@
         })
       ]
     });
+  }
+
+  function looksLikeDriveFolderUrl(raw) {
+    const low = String(raw || '').trim().toLowerCase();
+    return low.includes('drive.google.com') &&
+      (low.includes('/folders/') || low.includes('embeddedfolderview') || low.includes('folderview'));
+  }
+
+  function openImportCsvLinkModal() {
+    const savedUrl = state?.settings?.lastCsvImportUrl || '';
+    const profiles = (state?.profiles || []).filter((p) => p.hasAuth || (p.cookieLength || 0) > 0);
+
+    let inspected = null; // { folderName, normalizedUrl, skippedCount, files }
+    let selectedIds = new Set();
+    let isBusy = false;
+
+    const urlInput = h('input', {
+      class: 'input grow',
+      value: savedUrl,
+      placeholder: 'https://drive.google.com/drive/folders/... atau link file CSV / Google Sheets'
+    });
+    const pasteBtn = h('button', {
+      class: 'btn btn-ghost btn-sm',
+      text: 'Tempel',
+      onClick: async () => {
+        if (isBusy) return;
+        const clip = await api.readClipboard();
+        if (clip && clip.trim()) {
+          urlInput.value = clip.trim();
+          resetInspected();
+          syncButtons();
+        } else {
+          showToast('Clipboard kosong');
+        }
+      }
+    });
+
+    const authSelect = h('select', { class: 'select' },
+      h('option', { value: 'auto', text: 'Otomatis (Publik → Akun Login)' }),
+      h('option', { value: 'public', text: 'Publik saja (tanpa login)' }),
+      ...profiles.map((p) =>
+        h('option', {
+          value: String(p.id),
+          text: `Akun: ${p.name}${p.googleEmail ? ` (${p.googleEmail})` : ''}`
+        })
+      )
+    );
+
+    const overwriteCheck = h('input', { type: 'checkbox', checked: true });
+
+    const statusBox = h('div', { class: 'link-import-banner hidden' });
+    const folderContainer = h('div', { class: 'hidden' });
+
+    const cancelBtn = h('button', { class: 'btn btn-ghost', text: 'Tutup', onClick: () => closeModal() });
+    const primaryBtn = h('button', { class: 'btn btn-cyan', text: 'Muat Link' });
+
+    function setStatus(kind, message) {
+      if (!message) {
+        statusBox.className = 'link-import-banner hidden';
+        statusBox.textContent = '';
+        return;
+      }
+      statusBox.className = `link-import-banner ${kind}`;
+      statusBox.textContent = message;
+    }
+
+    function setBusy(nextBusy) {
+      isBusy = nextBusy;
+      modalLocked = nextBusy;
+      urlInput.disabled = nextBusy;
+      pasteBtn.disabled = nextBusy;
+      authSelect.disabled = nextBusy;
+      overwriteCheck.disabled = nextBusy;
+      cancelBtn.disabled = nextBusy;
+      syncButtons();
+    }
+
+    function resetInspected() {
+      inspected = null;
+      selectedIds = new Set();
+      folderContainer.classList.add('hidden');
+      folderContainer.textContent = '';
+    }
+
+    function syncButtons() {
+      if (isBusy) {
+        primaryBtn.disabled = true;
+        return;
+      }
+      if (inspected) {
+        const count = selectedIds.size;
+        primaryBtn.className = 'btn btn-emerald';
+        primaryBtn.textContent = count > 0 ? `Impor ${count} File Terpilih` : 'Pilih File Dulu';
+        primaryBtn.disabled = count === 0;
+      } else {
+        const hasUrl = Boolean(urlInput.value.trim());
+        primaryBtn.className = 'btn btn-cyan';
+        primaryBtn.textContent = looksLikeDriveFolderUrl(urlInput.value) ? 'Cek Isi Folder' : 'Muat & Impor CSV';
+        primaryBtn.disabled = !hasUrl;
+      }
+    }
+
+    function renderFolderList() {
+      folderContainer.textContent = '';
+      if (!inspected) {
+        folderContainer.classList.add('hidden');
+        return;
+      }
+      folderContainer.classList.remove('hidden');
+
+      const files = inspected.files || [];
+      const currentNames = new Set(
+        (state?.csvDatasets || []).map((d) => String(d.name || '').trim().toLowerCase())
+      );
+
+      const header = h('div', { class: 'drive-list-header' },
+        h('div', null,
+          h('div', { style: 'font-weight: 700; font-size: 12px;', text: `📁 ${inspected.folderName}` }),
+          h('div', {
+            class: 'card-sub mono',
+            text: `${files.length} file CSV/Sheet ditemukan${inspected.skippedCount > 0 ? ` • ${inspected.skippedCount} file non-CSV dilewati` : ''}`
+          })
+        ),
+        h('div', { class: 'row' },
+          h('button', {
+            class: 'btn btn-ghost btn-sm',
+            text: 'Pilih Semua',
+            disabled: files.length === 0,
+            onClick: () => {
+              selectedIds = new Set(files.map((f) => f.id));
+              renderFolderList();
+              syncButtons();
+            }
+          }),
+          h('button', {
+            class: 'btn btn-ghost btn-sm',
+            text: 'Kosongkan',
+            disabled: files.length === 0,
+            onClick: () => {
+              selectedIds = new Set();
+              renderFolderList();
+              syncButtons();
+            }
+          }),
+          h('button', {
+            class: 'btn btn-ghost btn-sm',
+            text: '↻ Muat Ulang',
+            onClick: () => runInspect(true)
+          })
+        )
+      );
+
+      const scroll = h('div', { class: 'drive-list-scroll' });
+      if (files.length === 0) {
+        scroll.appendChild(
+          h('div', {
+            class: 'empty-state',
+            style: 'border: none; border-radius: 0;',
+            text: inspected.skippedCount > 0
+              ? 'Tidak ada file .csv / Google Sheets di folder ini (hanya file lain yang dilewati).'
+              : 'Folder kosong atau tidak ada file CSV yang dapat dibaca.'
+          })
+        );
+      } else {
+        for (const f of files) {
+          const isChecked = selectedIds.has(f.id);
+          const exists = currentNames.has(String(f.name || '').trim().toLowerCase());
+          const cb = h('input', {
+            type: 'checkbox',
+            checked: isChecked,
+            onChange: () => {
+              if (cb.checked) selectedIds.add(f.id);
+              else selectedIds.delete(f.id);
+              syncButtons();
+            }
+          });
+          const kindBadge = f.kind === 'sheet'
+            ? h('span', { class: 'badge green', text: 'SHEET' })
+            : h('span', { class: 'badge cyan', text: 'CSV' });
+          const existsBadge = exists
+            ? h('span', { class: 'badge amber', text: overwriteCheck.checked ? 'UPDATE' : 'ADA' })
+            : null;
+          scroll.appendChild(
+            h('label', { class: 'drive-file-row' },
+              cb,
+              h('div', { class: 'grow' },
+                h('div', {
+                  class: 'mono',
+                  style: 'font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
+                  title: f.displayName || f.name,
+                  text: f.name
+                }),
+                f.modifiedText ? h('div', { class: 'card-sub mono', text: `Diubah: ${f.modifiedText}` }) : null
+              ),
+              existsBadge,
+              kindBadge
+            )
+          );
+        }
+      }
+
+      folderContainer.appendChild(h('div', { class: 'drive-list-box' }, header, scroll));
+      if (files.length >= 50) {
+        folderContainer.appendChild(
+          h('div', {
+            class: 'card-sub',
+            style: 'margin-top: 6px;',
+            text: 'Catatan: tampilan folder Google Drive publik menampilkan sekitar 50 file pertama. Jika ada lebih banyak, bagi ke beberapa folder atau impor langsung via link file.'
+          })
+        );
+      }
+    }
+
+    async function runImport(items, sourceUrl) {
+      setBusy(true);
+      setStatus('info', items.length === 1
+        ? `Mengunduh ${items[0].name || 'file CSV'}...`
+        : `Menyiapkan unduhan ${items.length} file CSV...`
+      );
+      primaryBtn.textContent = 'Mengimpor...';
+      try {
+        const res = await api.importCsvLinkItems({
+          items,
+          sourceUrl,
+          authOption: authSelect.value,
+          overwriteExisting: overwriteCheck.checked
+        });
+        if (res.firstDatasetId) {
+          selectedCsvDatasetId = res.firstDatasetId;
+        }
+        const okCount = (res.imported || []).length;
+        const failList = res.failed || [];
+        if (okCount > 0 && failList.length === 0) {
+          const summary = okCount === 1
+            ? `${res.imported[0].fileName} (${res.imported[0].count} baris, ${res.imported[0].action === 'updated' ? 'diperbarui' : 'baru'})`
+            : `${okCount} CSV diimpor (${res.createdCount} baru, ${res.updatedCount} diperbarui)`;
+          closeModal(true);
+          showToast(summary);
+          return;
+        }
+        if (okCount > 0 && failList.length > 0) {
+          const failLines = failList.map((x) => `• ${x.fileName}: ${x.error}`).join('\n');
+          setStatus('error', `${okCount} berhasil (${res.createdCount} baru, ${res.updatedCount} diperbarui), ${failList.length} gagal:\n${failLines}`);
+          if (inspected) renderFolderList();
+        } else {
+          const failLines = failList.length > 1
+            ? failList.map((x) => `• ${x.fileName}: ${x.error}`).join('\n')
+            : (res.error || 'Gagal mengimpor file CSV.');
+          setStatus('error', failLines);
+        }
+      } catch (err) {
+        setStatus('error', err?.message || 'Terjadi kesalahan saat mengimpor CSV.');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function runInspect(keepFolderBox = false) {
+      const rawUrl = urlInput.value.trim();
+      if (!rawUrl) {
+        setStatus('error', 'Masukkan link folder/file Google Drive atau URL CSV terlebih dahulu.');
+        return;
+      }
+      if (!keepFolderBox) resetInspected();
+      setBusy(true);
+      setStatus('info', looksLikeDriveFolderUrl(rawUrl)
+        ? 'Memindai isi folder Google Drive...'
+        : 'Memeriksa link & mengunduh CSV...'
+      );
+      primaryBtn.textContent = 'Memuat...';
+      try {
+        const res = await api.inspectCsvLink(rawUrl, authSelect.value);
+        if (!res || !res.ok) {
+          resetInspected();
+          setStatus('error', res?.error || 'Gagal membaca link CSV.');
+          return;
+        }
+        if (res.normalizedUrl) urlInput.value = res.normalizedUrl;
+        if (res.isFolder) {
+          inspected = res;
+          selectedIds = new Set((res.files || []).map((f) => f.id));
+          setStatus('', '');
+          renderFolderList();
+          if ((res.files || []).length === 0) {
+            setStatus('info', res.skippedCount > 0
+              ? `Folder terbuka, tetapi tidak ada file .csv / Google Sheets (${res.skippedCount} file non-CSV dilewati).`
+              : 'Folder terbuka, tetapi belum ada file CSV di dalamnya.'
+            );
+          }
+        } else {
+          // Single file: immediately download & import
+          await runImport(res.files || [], res.normalizedUrl || rawUrl);
+          return;
+        }
+      } catch (err) {
+        resetInspected();
+        setStatus('error', err?.message || 'Gagal memeriksa link.');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    urlInput.addEventListener('input', () => {
+      if (inspected) resetInspected();
+      setStatus('', '');
+      syncButtons();
+    });
+    urlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !isBusy && !inspected && urlInput.value.trim()) {
+        runInspect(false);
+      }
+    });
+    overwriteCheck.addEventListener('change', () => {
+      if (inspected) renderFolderList();
+    });
+    primaryBtn.addEventListener('click', () => {
+      if (isBusy) return;
+      if (inspected) {
+        const chosen = (inspected.files || []).filter((f) => selectedIds.has(f.id));
+        runImport(chosen, inspected.normalizedUrl || urlInput.value.trim());
+      } else {
+        runInspect(false);
+      }
+    });
+
+    const unsubProgress = api.onCsvLinkProgress((info) => {
+      if (!info || !isBusy) return;
+      setStatus('info', `Mengunduh (${info.index}/${info.total}): ${info.fileName}...`);
+    });
+
+    syncButtons();
+
+    openModal({
+      title: 'Impor CSV via Link / Google Drive',
+      wide: true,
+      onClose: () => {
+        if (typeof unsubProgress === 'function') unsubProgress();
+      },
+      bodyNodes: [
+        h('div', {
+          class: 'card-sub',
+          text: "Mendukung link folder Google Drive, file Google Drive, Google Sheets, dan URL .csv langsung (termasuk Dropbox/GitHub). Pastikan izin berbagi Google Drive disetel ke 'Siapa saja yang memiliki link' (Pelihat), atau pilih akun Google yang sudah login."
+        }),
+        h('div', null,
+          h('label', { class: 'field-label', text: 'Link Folder Google Drive / File CSV / Google Sheets' }),
+          h('div', { class: 'row' }, urlInput, pasteBtn)
+        ),
+        h('div', { class: 'grid-2' },
+          h('div', null,
+            h('label', { class: 'field-label', text: 'Akses Akun Google (opsional)' }),
+            authSelect
+          ),
+          h('label', { class: 'toggle-line', style: 'margin-top: 18px;' },
+            h('div', null,
+              h('div', { style: 'font-size: 11px; font-weight: 600;', text: 'Timpa CSV jika nama sama' }),
+              h('div', { class: 'card-sub', text: 'Cocok untuk sync ulang folder Drive' })
+            ),
+            overwriteCheck
+          )
+        ),
+        statusBox,
+        folderContainer
+      ],
+      footerNodes: [cancelBtn, primaryBtn]
+    });
+    urlInput.focus();
   }
 
   async function openEditCsvRawModal(dataset) {
@@ -808,6 +1189,7 @@
       showToast('Gagal impor CSV / format tidak valid');
     }
   });
+  $('importCsvLinkBtn').addEventListener('click', openImportCsvLinkModal);
   $('pasteCsvBtn').addEventListener('click', openPasteCsvModal);
   $('clearAllCsvBtn').addEventListener('click', async () => {
     if (confirm('Hapus semua daftar CSV?')) {

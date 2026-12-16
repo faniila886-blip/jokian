@@ -714,6 +714,80 @@ tr:last-child td {
   border-radius: 10px;
 }
 
+.link-import-banner {
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.link-import-banner.info {
+  background: var(--cyan-soft);
+  border-color: rgba(0, 229, 255, 0.5);
+  color: var(--cyan);
+}
+.link-import-banner.error {
+  background: var(--red-soft);
+  border-color: rgba(255, 82, 82, 0.55);
+  color: var(--red);
+}
+.link-import-banner.success {
+  background: var(--emerald-soft);
+  border-color: rgba(0, 230, 118, 0.55);
+  color: var(--emerald);
+}
+
+.drive-list-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.drive-list-header {
+  padding: 8px 12px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.drive-list-scroll {
+  max-height: 250px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.drive-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.drive-file-row:last-child {
+  border-bottom: none;
+}
+.drive-file-row:hover {
+  background: var(--card);
+}
+.drive-file-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--cyan);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 .hidden {
   display: none !important;
 }
