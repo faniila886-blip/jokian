@@ -1,0 +1,61 @@
+{
+  "name": "gform-joki-windows",
+  "version": "1.0.0",
+  "description": "GForm Joki by Rich (WA: 085155369470) - Multi-Profile Google Form Auto-Submitter dengan WA Web & Floating HUD untuk Windows",
+  "author": "Rich (WA: 085155369470)",
+  "main": "src/main/main.js",
+  "scripts": {
+    "icon": "node scripts/make-icon.js",
+    "start": "node scripts/make-icon.js && electron .",
+    "build:win": "node scripts/make-icon.js && electron-builder --win nsis portable --x64 --publish never",
+    "build:portable": "node scripts/make-icon.js && electron-builder --win portable --x64 --publish never"
+  },
+  "dependencies": {
+    "cheerio": "1.0.0"
+  },
+  "devDependencies": {
+    "electron": "33.2.1",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "com.rich.gformjoki.windows",
+    "productName": "GForm Joki",
+    "copyright": "Copyright © 2026 Rich (WA: 085155369470)",
+    "asar": true,
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "build/icon.png",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "GForm Joki",
+      "artifactName": "GForm-Joki-Setup-${version}-x64.${ext}"
+    },
+    "portable": {
+      "artifactName": "GForm-Joki-Portable-${version}-x64.${ext}"
+    }
+  }
+}

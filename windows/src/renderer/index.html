@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GForm Joki — by Rich (WA: 085155369470)</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div>
+        <div class="brand-title">
+          <span>GForm Joki</span>
+          <span class="brand-pill">WINDOWS</span>
+        </div>
+        <div id="copyWaBtn" class="brand-sub" title="Klik untuk salin nomor WA">by Rich • WA: 085155369470</div>
+      </div>
+      <div class="topbar-actions">
+        <button id="toggleOverlayTopBtn" class="btn btn-cyan btn-sm">Popup ImGui</button>
+        <button id="minimizeTopBtn" class="btn btn-ghost btn-sm" title="Minimize ke System Tray (WA Web tetap jalan)">Minimize Tray</button>
+        <button id="themeToggleBtn" class="btn btn-ghost btn-icon" title="Ganti tema Gelap / Terang">☀</button>
+        <button id="exitTopBtn" class="btn btn-danger btn-icon" title="Keluar aplikasi sepenuhnya">⏻</button>
+      </div>
+    </header>
+
+    <div class="main-body">
+      <nav class="sidebar">
+        <button class="nav-btn active" data-tab="hud">
+          <span class="nav-icon">⚡</span>
+          <span>HUD</span>
+        </button>
+        <button class="nav-btn" data-tab="waweb">
+          <span class="nav-icon">💬</span>
+          <span>WA Web</span>
+          <span id="navWaBadge" class="nav-badge">OFF</span>
+        </button>
+        <button class="nav-btn" data-tab="profiles">
+          <span class="nav-icon">👥</span>
+          <span>Akun</span>
+          <span id="navProfileBadge" class="nav-badge">0</span>
+        </button>
+        <button class="nav-btn" data-tab="csv">
+          <span class="nav-icon">▦</span>
+          <span>CSV</span>
+          <span id="navCsvBadge" class="nav-badge">0</span>
+        </button>
+        <button class="nav-btn" data-tab="logs">
+          <span class="nav-icon">◷</span>
+          <span>Laporan</span>
+        </button>
+      </nav>
+
+      <main class="content-stage">
+        <!-- HUD TAB -->
+        <section id="tab-hud" class="tab-pane active">
+          <div class="container">
+            <div class="card hero">
+              <div class="space-between" style="flex-wrap: wrap;">
+                <div>
+                  <div class="card-title" style="font-size: 16px;">Command Center • Single-Run Multi-Profile API</div>
+                  <div id="hudSubSummary" class="card-sub mono">Memuat status...</div>
+                </div>
+                <div class="row-wrap">
+                  <button id="startWatcherBtn" class="btn btn-primary">▶ Mulai Watcher</button>
+                  <button id="stopWatcherBtn" class="btn btn-danger-solid">■ Stop</button>
+                  <button id="toggleOverlayHudBtn" class="btn btn-ghost">Buka Popup ImGui</button>
+                </div>
+              </div>
+              <div id="missionBanner" class="mission-banner hidden">
+                <span id="missionEmoji" style="font-size: 20px;">⚡</span>
+                <div>
+                  <div id="missionTitle" style="font-weight: 700; font-size: 12px;"></div>
+                  <div id="missionDesc" style="font-size: 11px; color: var(--text);"></div>
+                </div>
+              </div>
+              <div class="row-wrap mono" style="font-size: 11px;">
+                <span id="hudWaChip" class="badge muted">WA Web: Memuat...</span>
+                <span id="hudProfileChip" class="badge muted">0 Profile Aktif</span>
+                <span id="hudCsvChip" class="badge muted">CSV: Kosong</span>
+                <span id="hudLastLinkChip" class="badge cyan hidden" style="max-width: 440px; overflow: hidden; text-overflow: ellipsis;"></span>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="card-title">Sumber Tangkap Link</div>
+                    <div class="card-sub">Pilih WA Web (tetap aktif saat minimize), Clipboard PC, atau Keduanya</div>
+                  </div>
+                  <button id="gotoWaWebBtn" class="btn btn-sm btn-ghost">Buka WA Web</button>
+                </div>
+                <div class="seg-group">
+                  <button class="seg-btn" data-source="WA_WEB">WA Web</button>
+                  <button class="seg-btn" data-source="CLIPBOARD">Clipboard PC</button>
+                  <button class="seg-btn" data-source="BOTH">Keduanya</button>
+                </div>
+                <label class="toggle-line">
+                  <div>
+                    <div style="font-weight: 600;">Hanya tangkap link Google Form</div>
+                    <div class="card-sub">Filter khusus forms.gle/ &amp; docs.google.com/forms/</div>
+                  </div>
+                  <input id="onlyFormsCheck" type="checkbox" />
+                </label>
+                <label class="toggle-line">
+                  <div>
+                    <div style="font-weight: 600;">Minimize ke System Tray</div>
+                    <div class="card-sub">Saat dashboard diminimize/tutup, WA Web &amp; ImGui tetap berjalan</div>
+                  </div>
+                  <input id="minimizeTrayCheck" type="checkbox" />
+                </label>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="card-title">Strategi Tembak API</div>
+                    <div class="card-sub">Spam shot tanpa batas &amp; interval acak (min–max ms)</div>
+                  </div>
+                </div>
+                <label class="toggle-line">
+                  <div>
+                    <div style="font-weight: 600; color: var(--amber);">Mode Ngengkel (Spam Burst)</div>
+                    <div id="spamModeDesc" class="card-sub">Main Alus (retry normal berurutan)</div>
+                  </div>
+                  <input id="spamModeCheck" type="checkbox" />
+                </label>
+                <div class="grid-4">
+                  <div>
+                    <label class="field-label" for="apiMaxAttemptsInput">Normal Retry</label>
+                    <input id="apiMaxAttemptsInput" class="input" type="number" min="1" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="spamMaxShotsInput">Spam Shots</label>
+                    <input id="spamMaxShotsInput" class="input" type="number" min="1" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="spamMinMsInput">Jeda Min (ms)</label>
+                    <input id="spamMinMsInput" class="input" type="number" min="0" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="spamMaxMsInput">Jeda Max (ms)</label>
+                    <input id="spamMaxMsInput" class="input" type="number" min="0" />
+                  </div>
+                </div>
+                <div class="row-wrap">
+                  <div class="grow">
+                    <label class="field-label" for="rowModeSelect">Pembagian Baris CSV</label>
+                    <select id="rowModeSelect" class="select">
+                      <option value="SAME_ROW_ALL_PROFILES">Baris Pilihan / Aktif</option>
+                      <option value="ROUND_ROBIN_PER_PROFILE">Bagi Baris Otomatis (Round-Robin)</option>
+                    </select>
+                  </div>
+                  <label class="toggle-line" style="margin-top: 16px;">
+                    <span style="font-size: 11px; font-weight: 600;">Kompres Foto (3–5 KB)</span>
+                    <input id="compressPhotoCheck" type="checkbox" />
+                  </label>
+                  <button id="saveApiConfigBtn" class="btn btn-cyan btn-sm" style="margin-top: 16px;">Simpan Config</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="card">
+                <div class="card-title">Tembak Manual Langsung</div>
+                <div class="row">
+                  <input id="manualUrlInput" class="input grow" placeholder="https://forms.gle/..." value="https://forms.gle/" />
+                  <button id="fireManualBtn" class="btn btn-cyan">⚡ Tembak</button>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-title">Simulasi Pesan WA</div>
+                <div class="row">
+                  <input id="simWaInput" class="input grow" value="https://forms.gle/Vdz5zSdeA7GmKWJH7" />
+                  <button id="simWaBtn" class="btn btn-emerald">Simulasi WA</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">Status Eksekusi Profile</div>
+                <button id="gotoProfilesBtn" class="btn btn-sm btn-ghost">Kelola Akun</button>
+              </div>
+              <div id="hudProfileStatusList" style="display: flex; flex-direction: column; gap: 8px;"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div id="consoleTitle" class="card-title">Live Console (0)</div>
+                  <div class="card-sub">Log aktivitas real-time engine &amp; WA Web</div>
+                </div>
+                <button id="clearConsoleBtn" class="btn btn-sm btn-ghost">Bersihkan</button>
+              </div>
+              <div id="hudConsoleBox" class="console-box"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- WA WEB TAB (Always mounted, hidden via visibility/opacity) -->
+        <section id="tab-waweb" class="wa-web-pane">
+          <div class="wa-toolbar">
+            <div class="row grow">
+              <span id="waStatusDot" class="dot amber"></span>
+              <div class="grow">
+                <div id="waStatusTitle" style="font-weight: 700;">WA Web • Login</div>
+                <div id="waStatusSub" class="card-sub mono">Memuat WhatsApp Web...</div>
+              </div>
+            </div>
+            <div class="row">
+              <button id="waWatcherToggleBtn" class="btn btn-emerald btn-sm">▶ Mulai</button>
+              <button id="waScanNowBtn" class="btn btn-ghost btn-sm">Scan Chat</button>
+              <button id="waReloadBtn" class="btn btn-ghost btn-sm">↻ Reload</button>
+              <button id="waResetBtn" class="btn btn-danger btn-sm">Reset Sesi</button>
+            </div>
+          </div>
+          <div id="waSourceWarnBanner" class="wa-banner warn hidden">
+            Sumber saat ini masih Clipboard PC. Klik di sini untuk aktifkan mode WA Web.
+          </div>
+          <div id="waHintBanner" class="wa-banner">
+            Scan QR dari HP Anda atau klik 'Tautkan dengan nomor telepon'. WA Web tetap berjalan di latar belakang saat dashboard diminimize ke System Tray.
+          </div>
+          <div class="wa-progress">
+            <div id="waProgressBar" class="wa-progress-bar"></div>
+          </div>
+          <div id="waWebviewHost" class="wa-webview-host"></div>
+        </section>
+
+        <!-- PROFILES TAB -->
+        <section id="tab-profiles" class="tab-pane">
+          <div class="container">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Multi-Profile Akun Google (Isolasi Session)</div>
+                  <div class="card-sub">Tiap profile memiliki penyimpanan cookie Chromium terpisah. Bisa login langsung atau tempel cookie dari Chrome.</div>
+                </div>
+                <button id="addProfileBtn" class="btn btn-emerald">+ Tambah Profile</button>
+              </div>
+            </div>
+            <div id="profilesGrid" class="grid-2"></div>
+          </div>
+        </section>
+
+        <!-- CSV TAB -->
+        <section id="tab-csv" class="tab-pane">
+          <div class="container">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Manajemen Multi-CSV</div>
+                  <div class="card-sub">Kolom: EMAIL, NAMA, NOMOR (NO KENDARAAN/PLAT), FOTO KENDARAAN (Link Google Drive / URL / path file lokal PC).</div>
+                </div>
+                <div class="row-wrap">
+                  <button id="importCsvFileBtn" class="btn btn-emerald">Impor File CSV</button>
+                  <button id="pasteCsvBtn" class="btn btn-cyan">Buat / Tempel CSV</button>
+                  <button id="clearAllCsvBtn" class="btn btn-danger btn-sm">Hapus Semua</button>
+                </div>
+              </div>
+              <div id="csvDatasetChips" class="row-wrap"></div>
+            </div>
+
+            <div id="csvActiveCard" class="card hidden">
+              <div class="card-header">
+                <div>
+                  <div id="csvActiveTitle" class="card-title"></div>
+                  <div id="csvActiveSub" class="card-sub mono"></div>
+                </div>
+                <div class="row-wrap">
+                  <button id="addCsvRowBtn" class="btn btn-emerald btn-sm">+ Tambah Baris</button>
+                  <button id="editCsvRawBtn" class="btn btn-cyan btn-sm">Edit Teks CSV</button>
+                  <button id="deleteCsvDatasetBtn" class="btn btn-danger btn-sm">Hapus CSV</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th style="width: 44px;">#</th>
+                      <th>EMAIL</th>
+                      <th>NAMA</th>
+                      <th>NOMOR</th>
+                      <th>FOTO KENDARAAN</th>
+                      <th style="width: 90px;">STATUS</th>
+                      <th style="width: 170px;">AKSI</th>
+                    </tr>
+                  </thead>
+                  <tbody id="csvRowsBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="csvEmptyCard" class="empty-state">
+              Belum ada CSV. Klik 'Impor File CSV' atau 'Buat / Tempel CSV' untuk mulai.
+            </div>
+          </div>
+        </section>
+
+        <!-- LOGS / REPORTS TAB -->
+        <section id="tab-logs" class="tab-pane">
+          <div class="container">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Laporan Respon Server &amp; Log Kegiatan</div>
+                  <div id="reportsSummarySub" class="card-sub mono">0 respon tercatat</div>
+                </div>
+                <div class="row-wrap">
+                  <button id="exportReportsBtn" class="btn btn-emerald">Ekspor 2 File (.txt)</button>
+                  <button id="clearAllReportsBtn" class="btn btn-danger btn-sm">Hapus Semua</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>WAKTU</th>
+                      <th>PROFILE</th>
+                      <th>HASIL</th>
+                      <th>TAHAP</th>
+                      <th>HTTP</th>
+                      <th>DURASI</th>
+                      <th>DETAIL</th>
+                      <th style="width: 72px;">BODY</th>
+                    </tr>
+                  </thead>
+                  <tbody id="reportsBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL CONTAINER -->
+  <div id="modalBackdrop" class="modal-backdrop">
+    <div id="modalBox" class="modal">
+      <div class="card-header">
+        <div id="modalTitle" class="card-title" style="font-size: 15px;"></div>
+        <button id="modalCloseBtn" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div id="modalBody" style="display: flex; flex-direction: column; gap: 10px;"></div>
+      <div id="modalFooter" class="row" style="justify-content: flex-end; margin-top: 4px;"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="./app.js"></script>
+</body>
+</html>

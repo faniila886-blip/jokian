@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <title>GForm Joki ImGui HUD</title>
+  <link rel="stylesheet" href="./overlay.css" />
+</head>
+<body>
+  <div id="bubble" class="bubble hidden" title="Seret untuk pindah, klik untuk buka">
+    <div id="bubbleRing" class="spinner-ring hidden"></div>
+    <div id="bubbleDot" class="bubble-dot"></div>
+    <span id="bubbleEmoji" class="bubble-emoji hidden"></span>
+  </div>
+
+  <div id="hudWin" class="hud-win">
+    <div class="titlebar">
+      <span style="color: var(--cyan); font-size: 12px;">⋮⋮</span>
+      <span id="tbDot" class="dot" style="background: var(--red);"></span>
+      <span id="tbTitle" class="titlebar-title">GForm Joki</span>
+      <button id="tbOpenBtn" class="tb-btn cyan" title="Buka Dashboard">↗</button>
+      <button id="tbMinBtn" class="tb-btn" title="Mode Bubble">—</button>
+      <button id="tbCloseBtn" class="tb-btn red" title="Tutup Overlay">✕</button>
+    </div>
+
+    <div class="subbar">
+      <span style="color: var(--cyan); font-weight: 700;">GForm Joki by Rich</span>
+      <span style="color: var(--emerald); font-weight: 600;">WA: 085155369470</span>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" data-otab="bot">BOT</button>
+      <button class="tab" data-otab="akun" id="otabAkun">AKUN (0)</button>
+      <button class="tab" data-otab="csv" id="otabCsv">CSV (0)</button>
+      <button class="tab" data-otab="log" id="otabLog">LOG (0)</button>
+    </div>
+
+    <div id="overlayBody" class="body"></div>
+  </div>
+
+  <script src="./overlay.js"></script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+name: Build & Release Windows EXE
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows-build-exe.yml'
+    tags:
+      - 'win-v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Nama tag release Windows (kosongkan untuk otomatis win-v1.0.<run_number>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows Installer & Portable EXE
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Determine Release Tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            $tag = "${{ github.ref_name }}"
+          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.tag_name }}")) {
+            $tag = "${{ inputs.tag_name }}".Trim()
+          } else {
+            $tag = "win-v1.0.${{ github.run_number }}"
+          }
+          $ver = $tag -replace '^(win-)?v', ''
+          if ($ver -notmatch '^\d+\.\d+\.\d+') {
+            $ver = "1.0.${{ github.run_number }}"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Set package version
+        working-directory: windows
+        shell: pwsh
+        run: |
+          npm version "${{ steps.meta.outputs.version }}" --no-git-tag-version --allow-same-version
+
+      - name: Install dependencies
+        working-directory: windows
+        shell: pwsh
+        run: |
+          npm install --no-audit --no-fund
+
+      - name: Build Windows EXE (NSIS + Portable)
+        working-directory: windows
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm run build:win
+
+      - name: List built EXE files
+        working-directory: windows
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\*.exe | Select-Object Name, Length
+
+      - name: Upload Windows EXE Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GForm-Joki-Windows-${{ steps.meta.outputs.tag }}
+          path: windows/dist/*.exe
+          if-no-files-found: error
+
+      - name: Create GitHub Release & Attach EXE
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: GForm Joki Windows ${{ steps.meta.outputs.tag }}
+          body: |
+            Build otomatis **GForm Joki Windows** by Rich (WA: 085155369470).
+            - **Setup (`*-Setup-*.exe`)**: Installer standar Windows (membuat shortcut Desktop & Start Menu).
+            - **Portable (`*-Portable-*.exe`)**: Langsung dijalankan tanpa instalasi.
+          files: windows/dist/*.exe
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

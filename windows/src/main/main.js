@@ -1,0 +1,628 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { pathToFileURL } = require('url');
+const {
+  app,
+  BrowserWindow,
+  Tray,
+  Menu,
+  ipcMain,
+  dialog,
+  clipboard,
+  nativeImage,
+  screen,
+  session
+} = require('electron');
+
+const { LocalStore, DEFAULT_DESKTOP_UA, hasSapisidAuth } = require('./store');
+const { AutomationCoordinator } = require('./coordinator');
+const { extractCookiesFromProfile } = require('./googleAuth');
+const { exportTwoReportFiles } = require('./reportExporter');
+const {
+  openProfileBrowser,
+  clearProfileSessionStorage,
+  closeAllProfileBrowsers,
+  configureStealthHeaders
+} = require('./profileBrowser');
+
+// Keep WhatsApp Web timers, WebSockets, and MutationObserver alive even when minimized to tray
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+
+const WA_WEB_PARTITION = 'persist:wa_web_session';
+const WA_WEB_URL = 'https://web.whatsapp.com/';
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+}
+
+let store = null;
+let coordinator = null;
+let mainWindow = null;
+let overlayWindow = null;
+let tray = null;
+let waWebContents = null;
+let appIcon = null;
+let isQuitting = false;
+
+function loadAppIcon() {
+  const candidates = [
+    path.join(__dirname, '..', 'assets', 'icon.png'),
+    path.join(__dirname, '..', '..', 'build', 'icon.png')
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      const img = nativeImage.createFromPath(p);
+      if (img && !img.isEmpty()) return img;
+    }
+  }
+  return nativeImage.createEmpty();
+}
+
+function broadcastState(snapshot) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('app:state', snapshot);
+  }
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send('app:state', snapshot);
+  }
+  updateTrayTooltip(snapshot);
+}
+
+function updateTrayTooltip(snapshot) {
+  if (!tray || !snapshot) return;
+  const status = snapshot.isBurstRunning
+    ? 'MENEMBAK...'
+    : snapshot.settings.isWatcherArmed
+      ? 'PANTAU WA AKTIF'
+      : 'STANDBY';
+  const wa = snapshot.isWaWebConnected ? 'WA Web ON' : 'WA Web OFF';
+  tray.setToolTip(`GForm Joki by Rich • ${status} • ${wa}`);
+}
+
+function triggerWaWebScan() {
+  if (waWebContents && !waWebContents.isDestroyed()) {
+    try {
+      waWebContents.setBackgroundThrottling(false);
+      waWebContents.send('wa-web:clear-and-scan');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function createTray() {
+  if (tray) return;
+  const trayImg = appIcon && !appIcon.isEmpty() ? appIcon.resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
+  tray = new Tray(trayImg);
+  tray.setToolTip('GForm Joki by Rich (WA: 085155369470)');
+  const ctxMenu = Menu.buildFromTemplate([
+    { label: 'Buka Dashboard GForm Joki', click: () => showMainWindow() },
+    { label: 'Toggle Popup ImGui HUD', click: () => toggleOverlayWindow() },
+    { type: 'separator' },
+    { label: 'Mulai Watcher', click: () => coordinator?.startWatcher() },
+    { label: 'Stop Watcher', click: () => coordinator?.stopWatcher() },
+    { type: 'separator' },
+    { label: 'Keluar Aplikasi', click: () => quitApplication() }
+  ]);
+  tray.setContextMenu(ctxMenu);
+  tray.on('click', () => showMainWindow());
+}
+
+function createMainWindow() {
+  const waSes = session.fromPartition(WA_WEB_PARTITION, { cache: true });
+  configureStealthHeaders(waSes, DEFAULT_DESKTOP_UA);
+
+  mainWindow = new BrowserWindow({
+    width: 1260,
+    height: 820,
+    minWidth: 960,
+    minHeight: 640,
+    title: 'GForm Joki — by Rich (WA: 085155369470)',
+    icon: appIcon,
+    backgroundColor: '#0B0E14',
+    show: false,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: true,
+      backgroundThrottling: false
+    }
+  });
+
+  mainWindow.setMenuBarVisibility(false);
+  mainWindow.webContents.setBackgroundThrottling(false);
+
+  mainWindow.webContents.on('did-attach-webview', (_event, wc) => {
+    waWebContents = wc;
+    wc.setBackgroundThrottling(false);
+    wc.setUserAgent(DEFAULT_DESKTOP_UA);
+
+    wc.on('dom-ready', () => {
+      wc.setBackgroundThrottling(false);
+      wc.executeJavaScript(`
+        try {
+          Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
+          Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
+        } catch(e) {}
+      `, true).catch(() => {});
+    });
+
+    wc.on('did-start-loading', () => coordinator?.updateWaWebLoadProgress(25));
+    wc.on('dom-ready', () => coordinator?.updateWaWebLoadProgress(75));
+    wc.on('did-finish-load', () => coordinator?.updateWaWebLoadProgress(100));
+
+    const interceptFormUrl = (targetUrl) => {
+      const low = String(targetUrl || '').toLowerCase();
+      if (low.includes('forms.gle/') || low.includes('docs.google.com/forms')) {
+        coordinator?.onWaWebRawLink(targetUrl, 'Klik WA Web');
+        return true;
+      }
+      return false;
+    };
+
+    wc.on('will-navigate', (ev, url) => {
+      if (interceptFormUrl(url)) {
+        ev.preventDefault();
+        return;
+      }
+      const low = String(url || '').toLowerCase();
+      if (!low.includes('whatsapp.com') && !low.includes('whatsapp.net') && !low.startsWith('about:')) {
+        ev.preventDefault();
+      }
+    });
+
+    wc.setWindowOpenHandler(({ url }) => {
+      interceptFormUrl(url);
+      return { action: 'deny' };
+    });
+
+    wc.on('destroyed', () => {
+      if (waWebContents === wc) waWebContents = null;
+      coordinator?.updateWaWebStatus(false, 'Ditutup');
+    });
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+    if (coordinator) broadcastState(coordinator.getSnapshot());
+  });
+
+  mainWindow.on('minimize', (ev) => {
+    if (store?.getSettings().minimizeToTray) {
+      ev.preventDefault();
+      mainWindow.hide();
+      coordinator?.appendLog('INFO', 'Dashboard diminimize ke System Tray. WA Web & Popup ImGui tetap aktif memantau.');
+    }
+  });
+
+  mainWindow.on('close', (ev) => {
+    if (!isQuitting && store?.getSettings().minimizeToTray) {
+      ev.preventDefault();
+      mainWindow.hide();
+      coordinator?.appendLog('INFO', 'Dashboard disembunyikan ke System Tray. Klik ikon tray atau KELUAR untuk menutup penuh.');
+    } else if (!isQuitting) {
+      quitApplication();
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+}
+
+function createOverlayWindow() {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.show();
+    overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+    coordinator?.setOverlayRunning(true);
+    return overlayWindow;
+  }
+
+  const display = screen.getPrimaryDisplay();
+  const wa = display.workArea;
+  const width = 356;
+  const height = 500;
+  const x = Math.max(wa.x + 16, wa.x + wa.width - width - 24);
+  const y = wa.y + 40;
+
+  overlayWindow = new BrowserWindow({
+    width,
+    height,
+    x,
+    y,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false
+    }
+  });
+
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  overlayWindow.webContents.setBackgroundThrottling(false);
+
+  overlayWindow.once('ready-to-show', () => {
+    overlayWindow.showInactive();
+    if (coordinator) {
+      coordinator.setOverlayRunning(true);
+      overlayWindow.webContents.send('app:state', coordinator.getSnapshot());
+    }
+  });
+
+  overlayWindow.on('closed', () => {
+    overlayWindow = null;
+    coordinator?.setOverlayRunning(false);
+  });
+
+  overlayWindow.loadFile(path.join(__dirname, '..', 'renderer', 'overlay.html'));
+  return overlayWindow;
+}
+
+function closeOverlayWindow() {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.close();
+  }
+  overlayWindow = null;
+  coordinator?.setOverlayRunning(false);
+}
+
+function toggleOverlayWindow() {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    closeOverlayWindow();
+  } else {
+    createOverlayWindow();
+  }
+}
+
+function quitApplication() {
+  isQuitting = true;
+  closeAllProfileBrowsers();
+  closeOverlayWindow();
+  coordinator?.dispose();
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.destroy();
+    mainWindow = null;
+  }
+  app.quit();
+}
+
+function registerIpcHandlers() {
+  // Direct IPC from WA Web preload
+  ipcMain.on('wa-web:status', (_ev, payload) => {
+    coordinator?.updateWaWebStatus(payload?.loggedIn, payload?.detail);
+  });
+  ipcMain.on('wa-web:link', (_ev, payload) => {
+    if (payload?.url) {
+      coordinator?.onWaWebRawLink(payload.url, payload.sender || 'WA Web');
+    }
+  });
+
+  ipcMain.handle('app:get-state', () => coordinator.getSnapshot());
+  ipcMain.handle('app:get-wa-web-preload-url', () => {
+    return pathToFileURL(path.join(__dirname, 'waWebPreload.js')).toString();
+  });
+
+  ipcMain.handle('bot:start-watcher', () => coordinator.startWatcher());
+  ipcMain.handle('bot:stop-watcher', () => { coordinator.stopWatcher(); return { ok: true }; });
+  ipcMain.handle('bot:fire-manual', (_ev, url, source) => { coordinator.fireManualLink(url, source || 'MANUAL'); return { ok: true }; });
+  ipcMain.handle('bot:simulate-wa', (_ev, msg, sender) => { coordinator.simulateWhatsAppMessage(msg, sender); return { ok: true }; });
+
+  ipcMain.handle('settings:update', (_ev, patch) => {
+    const prev = store.getSettings();
+    const next = store.updateSettings(patch || {});
+    if (patch?.spamMode !== undefined && patch.spamMode !== prev.spamMode) {
+      coordinator.appendLog(
+        next.spamMode ? 'WA' : 'INFO',
+        next.spamMode ? '🔥 Mode Ngengkel: AKTIF Siap Ratakan Lawan' : 'Mode Ngengkel: NONAKTIF Main Alus'
+      );
+    }
+    if (patch?.waLinkSourceMode !== undefined && patch.waLinkSourceMode !== prev.waLinkSourceMode) {
+      const label = next.waLinkSourceMode === 'WA_WEB' ? 'WA Web' : next.waLinkSourceMode === 'CLIPBOARD' ? 'Clipboard PC' : 'Keduanya';
+      coordinator.appendLog('INFO', `Sumber tangkap link diubah ke: ${label}.`);
+      if (next.waLinkSourceMode !== 'CLIPBOARD') triggerWaWebScan();
+    }
+    if (patch?.activeCsvDatasetId !== undefined || patch?.currentCsvIndex !== undefined) {
+      const rows = store.getCsvRowsForDataset(next.activeCsvDatasetId);
+      const prof = store.getEnabledProfiles().find((p) => hasSapisidAuth(p));
+      if (rows[next.currentCsvIndex]) coordinator.prewarmPhotoForRow(rows[next.currentCsvIndex], prof);
+    }
+    coordinator.scheduleBroadcast(true);
+    return next;
+  });
+
+  // Profiles
+  ipcMain.handle('profile:create', (_ev, payload) => {
+    const prof = store.createProfile(payload || {});
+    coordinator.appendLog('INFO', `Profile '${prof.name}' dibuat.`);
+    coordinator.scheduleBroadcast(true);
+    return prof;
+  });
+
+  ipcMain.handle('profile:update', (_ev, id, patch) => {
+    const updated = store.updateProfile(id, patch || {});
+    if (updated && (patch?.selectedCsvDatasetId !== undefined || patch?.selectedCsvRowIndex !== undefined)) {
+      const dsId = updated.selectedCsvDatasetId || store.getSettings().activeCsvDatasetId || store.getCsvDatasets()[0]?.id || 0;
+      const rows = dsId ? store.getCsvRowsForDataset(dsId) : [];
+      const row = rows[updated.selectedCsvRowIndex];
+      if (row && hasSapisidAuth(updated)) coordinator.prewarmPhotoForRow(row, updated);
+    }
+    coordinator.scheduleBroadcast(true);
+    return updated;
+  });
+
+  ipcMain.handle('profile:delete', async (_ev, id) => {
+    const removed = store.deleteProfile(id);
+    if (removed) {
+      await clearProfileSessionStorage(removed.partitionKey);
+      coordinator.appendLog('WARN', `Profile '${removed.name}' dihapus.`);
+      coordinator.scheduleBroadcast(true);
+    }
+    return { ok: Boolean(removed) };
+  });
+
+  ipcMain.handle('profile:open-browser', (_ev, id, url) => {
+    const prof = store.getProfileById(id);
+    if (!prof) return { ok: false };
+    openProfileBrowser({
+      profile: prof,
+      initialUrl: url,
+      icon: appIcon,
+      onSessionSaved: (profileId, sessionPatch) => {
+        const saved = store.updateProfile(profileId, sessionPatch);
+        if (saved) {
+          coordinator.appendLog(
+            'OK',
+            `Cookies Google tersimpan untuk '${saved.name}' (SAPISID=${Boolean(saved.sapisid)}, 1P=${Boolean(saved.sapisid1p)}, 3P=${Boolean(saved.sapisid3p)})`
+          );
+          coordinator.scheduleBroadcast(true);
+        }
+      },
+      onLog: (lvl, msg) => coordinator.appendLog(lvl, msg)
+    });
+    return { ok: true };
+  });
+
+  ipcMain.handle('profile:paste-cookies', (_ev, id, rawCookies, email) => {
+    const prof = store.getProfileById(id);
+    if (!prof) return { ok: false };
+    const extracted = extractCookiesFromProfile({ capturedCookies: '' }, rawCookies || '');
+    const saved = store.updateProfile(id, {
+      capturedCookies: extracted.fullCookieHeader,
+      googleEmail: (email && String(email).trim()) ? String(email).trim() : prof.googleEmail,
+      isLoggedIn: extracted.hasAuthCookies || Boolean(email && String(email).trim()),
+      sapisid: extracted.sapisid,
+      sapisid1p: extracted.sapisid1p,
+      sapisid3p: extracted.sapisid3p,
+      lastLoginAt: Date.now()
+    });
+    coordinator.appendLog(
+      extracted.hasAuthCookies ? 'OK' : 'WARN',
+      extracted.hasAuthCookies
+        ? `Cookies manual tersimpan untuk '${saved.name}' (SAPISID=${Boolean(saved.sapisid)}, 1P=${Boolean(saved.sapisid1p)}, 3P=${Boolean(saved.sapisid3p)}).`
+        : `Cookies manual disimpan untuk '${saved.name}', tetapi SAPISID belum terdeteksi.`
+    );
+    coordinator.scheduleBroadcast(true);
+    return { ok: true, hasAuth: extracted.hasAuthCookies };
+  });
+
+  ipcMain.handle('profile:clear-session', async (_ev, id) => {
+    const prof = store.getProfileById(id);
+    if (!prof) return { ok: false };
+    await clearProfileSessionStorage(prof.partitionKey);
+    store.updateProfile(id, {
+      capturedCookies: '',
+      sapisid: '',
+      sapisid1p: '',
+      sapisid3p: '',
+      ouid: '',
+      isLoggedIn: false
+    });
+    coordinator.appendLog('WARN', `Sesi & cookies '${prof.name}' direset.`);
+    coordinator.scheduleBroadcast(true);
+    return { ok: true };
+  });
+
+  // CSV
+  ipcMain.handle('csv:pick-import', async () => {
+    const pick = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: 'Pilih File CSV (EMAIL, NAMA, NOMOR, FOTO KENDARAAN)',
+      properties: ['openFile'],
+      filters: [
+        { name: 'CSV / Text Files', extensions: ['csv', 'txt', 'tsv'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    });
+    if (pick.canceled || !pick.filePaths || pick.filePaths.length === 0) return { ok: false, canceled: true };
+    const filePath = pick.filePaths[0];
+    const text = fs.readFileSync(filePath, 'utf8');
+    return coordinator.importCsvText(path.basename(filePath), text);
+  });
+
+  ipcMain.handle('csv:import-text', (_ev, fileName, text) => coordinator.importCsvText(fileName, text));
+  ipcMain.handle('csv:get-raw-text', (_ev, datasetId) => coordinator.getCsvDatasetRawText(datasetId));
+  ipcMain.handle('csv:update-raw', (_ev, datasetId, newName, rawText) => coordinator.updateCsvDatasetFromText(datasetId, newName, rawText));
+
+  ipcMain.handle('csv:delete-dataset', (_ev, datasetId) => {
+    const removed = store.deleteCsvDataset(datasetId);
+    if (removed) {
+      coordinator.appendLog('WARN', `CSV '${removed.name}' dihapus.`);
+      coordinator.scheduleBroadcast(true);
+    }
+    return { ok: Boolean(removed) };
+  });
+
+  ipcMain.handle('csv:clear-all', () => {
+    store.clearAllCsvDatasets();
+    coordinator.appendLog('WARN', 'Semua daftar CSV dihapus.');
+    coordinator.scheduleBroadcast(true);
+    return { ok: true };
+  });
+
+  ipcMain.handle('csv:add-row', (_ev, datasetId, row) => {
+    const created = store.addCsvRow(datasetId, row || {});
+    if (created) {
+      const prof = store.getEnabledProfiles().find((p) => hasSapisidAuth(p));
+      if (created.fotoKendaraan) coordinator.prewarmPhotoForRow(created, prof);
+      coordinator.appendLog('OK', `Baris baru '${created.nama || created.email}' ditambahkan ke CSV.`);
+      coordinator.scheduleBroadcast(true);
+    }
+    return created;
+  });
+
+  ipcMain.handle('csv:update-row', (_ev, rowId, patch) => {
+    const updated = store.updateCsvRow(rowId, patch || {});
+    if (updated) {
+      const prof = store.getEnabledProfiles().find((p) => hasSapisidAuth(p));
+      if (updated.fotoKendaraan) coordinator.prewarmPhotoForRow(updated, prof);
+      coordinator.appendLog('OK', `Baris CSV #${updated.rowIndex + 1} (${updated.nama || updated.email}) diperbarui.`);
+      coordinator.scheduleBroadcast(true);
+    }
+    return updated;
+  });
+
+  ipcMain.handle('csv:delete-row', (_ev, rowId) => {
+    const removed = store.deleteCsvRow(rowId);
+    if (removed) {
+      coordinator.appendLog('WARN', `Baris CSV '${removed.nama || `#${removed.rowIndex + 1}`}' dihapus.`);
+      coordinator.scheduleBroadcast(true);
+    }
+    return { ok: Boolean(removed) };
+  });
+
+  ipcMain.handle('csv:pick-photo-file', async () => {
+    const pick = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: 'Pilih File Foto Kendaraan (Opsional)',
+      properties: ['openFile'],
+      filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp'] }]
+    });
+    if (pick.canceled || !pick.filePaths || pick.filePaths.length === 0) return null;
+    return pick.filePaths[0];
+  });
+
+  // Reports & Logs
+  ipcMain.handle('logs:clear-console', () => { coordinator.clearConsoleDisplayOnly(); return { ok: true }; });
+  ipcMain.handle('logs:clear-all', () => { coordinator.clearAllReportsAndLogs(); return { ok: true }; });
+  ipcMain.handle('reports:export', async () => {
+    const parent = (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) ? mainWindow : undefined;
+    return exportTwoReportFiles({
+      parentWindow: parent,
+      reports: store.getReports(),
+      activityLogs: store.getActivityLogs(),
+      settings: store.getSettings(),
+      totalRows: store.getCsvRows().length
+    });
+  });
+  ipcMain.handle('reports:get-detail', (_ev, reportId) => {
+    return store.getReports().find((r) => r.id === Number(reportId)) || null;
+  });
+
+  // WA Web
+  ipcMain.handle('wa-web:reload', () => {
+    if (waWebContents && !waWebContents.isDestroyed()) {
+      waWebContents.send('wa-web:reset-baseline');
+      waWebContents.reload();
+      coordinator.appendLog('INFO', 'Memuat ulang WA Web...');
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle('wa-web:reset-session', async () => {
+    try {
+      const waSes = session.fromPartition(WA_WEB_PARTITION, { cache: true });
+      await waSes.clearStorageData();
+      await waSes.clearCache();
+    } catch {
+      // ignore
+    }
+    store.updateSettings({ waWebWasLoggedIn: false });
+    coordinator.updateWaWebStatus(false, 'Sesi direset');
+    if (waWebContents && !waWebContents.isDestroyed()) {
+      waWebContents.send('wa-web:reset-baseline');
+      waWebContents.loadURL(WA_WEB_URL);
+    }
+    coordinator.scheduleBroadcast(true);
+    return { ok: true };
+  });
+
+  ipcMain.handle('wa-web:scan', () => { triggerWaWebScan(); return { ok: true }; });
+
+  // Overlay & Window controls
+  ipcMain.handle('overlay:toggle', () => { toggleOverlayWindow(); return { ok: true }; });
+  ipcMain.handle('overlay:close', () => { closeOverlayWindow(); return { ok: true }; });
+  ipcMain.handle('overlay:resize', (_ev, width, height) => {
+    if (!overlayWindow || overlayWindow.isDestroyed()) return;
+    const bounds = overlayWindow.getBounds();
+    const disp = screen.getDisplayMatching(bounds).workArea;
+    const w = Math.max(56, Math.round(Number(width) || 356));
+    const h = Math.max(56, Math.round(Number(height) || 500));
+    const x = Math.max(disp.x, Math.min(bounds.x, disp.x + disp.width - w));
+    const y = Math.max(disp.y, Math.min(bounds.y, disp.y + disp.height - h));
+    overlayWindow.setBounds({ x, y, width: w, height: h });
+  });
+  ipcMain.handle('overlay:move-by', (_ev, dx, dy) => {
+    if (!overlayWindow || overlayWindow.isDestroyed()) return;
+    const [cx, cy] = overlayWindow.getPosition();
+    overlayWindow.setPosition(Math.round(cx + Number(dx || 0)), Math.round(cy + Number(dy || 0)));
+  });
+
+  ipcMain.handle('app:show-main', () => { showMainWindow(); return { ok: true }; });
+  ipcMain.handle('app:minimize-main', () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize(); return { ok: true }; });
+  ipcMain.handle('app:exit', () => { quitApplication(); return { ok: true }; });
+  ipcMain.handle('app:copy-text', (_ev, text) => { clipboard.writeText(String(text || '')); return { ok: true }; });
+}
+
+if (gotLock) {
+  app.on('second-instance', () => showMainWindow());
+
+  app.whenReady().then(() => {
+    appIcon = loadAppIcon();
+    store = new LocalStore(app.getPath('userData'));
+    coordinator = new AutomationCoordinator(store, broadcastState, triggerWaWebScan);
+    registerIpcHandlers();
+    createTray();
+    createMainWindow();
+  });
+}
+
+app.on('before-quit', () => {
+  isQuitting = true;
+  store?.saveNow();
+});
+
+app.on('window-all-closed', () => {
+  if (isQuitting) app.quit();
+});
