@@ -39,6 +39,12 @@ data class DataStatusEntry(
     val statusLabel: String get() = if (isSuccess) "SUKSES" else "GAGAL"
 }
 
+enum class ReportExportMode {
+    STATUS_ONLY,
+    LOGS_AND_REPORTS,
+    ALL
+}
+
 sealed class ReportExportResult {
     data object Empty : ReportExportResult()
     data object Busy : ReportExportResult()
@@ -97,19 +103,23 @@ object ReportExporter {
     suspend fun exportAndShareReports(
         context: Context,
         repository: VeloRepository,
-        settings: AppSettings
+        settings: AppSettings,
+        mode: ReportExportMode = ReportExportMode.ALL
     ): ReportExportResult {
         if (!isExporting.compareAndSet(false, true)) {
             return ReportExportResult.Busy
         }
+        val includeStatus = mode == ReportExportMode.STATUS_ONLY || mode == ReportExportMode.ALL
+        val includeReports = mode == ReportExportMode.LOGS_AND_REPORTS || mode == ReportExportMode.ALL
+        val includeLogs = mode == ReportExportMode.LOGS_AND_REPORTS || mode == ReportExportMode.ALL
         val appContext = context.applicationContext
         return try {
             val generated = withContext(Dispatchers.IO) {
-                val datasets = repository.getCsvDatasetsOnce()
-                val rows = repository.getCsvRowsOnce()
-                val statusEntries = buildStatusEntries(datasets, rows)
-                val reportCount = runCatching { repository.getReportCount() }.getOrDefault(0)
-                val logCount = runCatching { repository.getActivityLogCount() }.getOrDefault(0)
+                val datasets = if (includeStatus) repository.getCsvDatasetsOnce() else emptyList()
+                val rows = if (includeStatus || includeLogs) repository.getCsvRowsOnce() else emptyList()
+                val statusEntries = if (includeStatus) buildStatusEntries(datasets, rows) else emptyList()
+                val reportCount = if (includeReports) runCatching { repository.getReportCount() }.getOrDefault(0) else 0
+                val logCount = if (includeLogs) runCatching { repository.getActivityLogCount() }.getOrDefault(0) else 0
 
                 if (statusEntries.isEmpty() && reportCount <= 0 && logCount <= 0) {
                     return@withContext null
@@ -126,23 +136,25 @@ object ReportExporter {
 
                 val files = mutableListOf<File>()
 
-                if (statusEntries.isNotEmpty()) {
+                if (includeStatus && statusEntries.isNotEmpty()) {
                     val statusFile = File(dir, "laporan_status_data_$stamp.txt")
                     writeStatusDataFile(statusFile, statusEntries, generatedAt)
                     files.add(statusFile)
                 }
 
-                if (reportCount > 0) {
+                if (includeReports && reportCount > 0) {
                     val reportFile = File(dir, "laporan_respon_server_$stamp.txt")
                     writeReportFileStreaming(reportFile, repository, reportCount, generatedAt, timeFmt)
                     files.add(reportFile)
                 }
 
-                if (logCount > 0) {
+                if (includeLogs && logCount > 0) {
                     val logFile = File(dir, "log_kegiatan_bot_$stamp.txt")
                     writeActivityLogFileStreaming(logFile, repository, logCount, settings, rows.size, generatedAt, msFmt)
                     files.add(logFile)
                 }
+
+                if (files.isEmpty()) return@withContext null
 
                 var savedCount = 0
                 var savedLocation: String? = null
@@ -158,7 +170,7 @@ object ReportExporter {
             } ?: return ReportExportResult.Empty
 
             val shareLaunched = withContext(Dispatchers.Main) {
-                launchShareChooser(context, appContext, generated.files)
+                launchShareChooser(context, appContext, generated.files, mode)
             }
 
             if (generated.savedCount == 0 && !shareLaunched) {
@@ -398,7 +410,8 @@ object ReportExporter {
     private fun launchShareChooser(
         context: Context,
         appContext: Context,
-        files: List<File>
+        files: List<File>,
+        mode: ReportExportMode
     ): Boolean {
         if (files.isEmpty()) return false
         return try {
@@ -429,7 +442,12 @@ object ReportExporter {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
 
-            val chooser = Intent.createChooser(shareIntent, "Simpan / Bagikan Laporan (${uris.size} File)").apply {
+            val chooserTitle = when (mode) {
+                ReportExportMode.STATUS_ONLY -> "Bagikan Status Data (${uris.size} File)"
+                ReportExportMode.LOGS_AND_REPORTS -> "Bagikan Log & Respon (${uris.size} File)"
+                ReportExportMode.ALL -> "Simpan / Bagikan Laporan (${uris.size} File)"
+            }
+            val chooser = Intent.createChooser(shareIntent, chooserTitle).apply {
                 this.clipData = clipData
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }

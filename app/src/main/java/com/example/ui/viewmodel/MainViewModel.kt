@@ -26,6 +26,7 @@ import com.example.engine.ProfileRunState
 import com.example.engine.ProfileWebViewHelper
 import com.example.engine.RemoteCsvInspectResult
 import com.example.engine.RemoteCsvItem
+import com.example.engine.ReportExportMode
 import com.example.engine.ReportExportResult
 import com.example.engine.ReportExporter
 import com.example.service.ImGuiOverlayService
@@ -816,14 +817,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // Reports & Logs
-    fun exportTwoReportFiles(context: Context) {
+    fun exportTwoReportFiles(
+        context: Context,
+        mode: ReportExportMode = ReportExportMode.ALL
+    ) {
         val appContext = context.applicationContext
         viewModelScope.launch {
             val message = try {
-                when (val result = ReportExporter.exportAndShareReports(context, repository, settings.value)) {
+                when (val result = ReportExporter.exportAndShareReports(context, repository, settings.value, mode)) {
                     ReportExportResult.Busy -> "Sedang menyiapkan file laporan..."
-                    ReportExportResult.Empty ->
-                        "Belum ada laporan status data, respon server, maupun log kegiatan yang tercatat."
+                    ReportExportResult.Empty -> when (mode) {
+                        ReportExportMode.STATUS_ONLY ->
+                            "Belum ada data berstatus SUKSES atau GAGAL."
+                        ReportExportMode.LOGS_AND_REPORTS ->
+                            "Belum ada laporan respon server maupun log kegiatan."
+                        ReportExportMode.ALL ->
+                            "Belum ada laporan status data, respon server, maupun log kegiatan yang tercatat."
+                    }
                     is ReportExportResult.Success -> {
                         if (result.savedToDownloadsCount > 0 && result.savedLocation != null) {
                             "${result.savedToDownloadsCount} file disimpan ke ${result.savedLocation}"

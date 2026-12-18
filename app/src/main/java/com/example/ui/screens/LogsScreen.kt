@@ -38,6 +38,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ActivityLogEntity
 import com.example.data.model.ApiReportEntity
 import com.example.engine.DataStatusEntry
+import com.example.engine.ReportExportMode
 import com.example.engine.ReportExporter
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CoralRed
@@ -143,10 +145,10 @@ fun LogsScreen(viewModel: MainViewModel) {
                     }
 
                     Button(
-                        onClick = { viewModel.exportTwoReportFiles(context) },
+                        onClick = { viewModel.exportTwoReportFiles(context, ReportExportMode.STATUS_ONLY) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("export_two_reports_btn"),
+                            .testTag("export_status_only_btn"),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NeonEmerald,
                             contentColor = ObsidianBg
@@ -154,7 +156,48 @@ fun LogsScreen(viewModel: MainViewModel) {
                     ) {
                         Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Unduh / Bagikan Laporan (3 File .txt)", fontWeight = FontWeight.Bold)
+                        Text("Unduh / Bagikan Status Data (1 File)", fontWeight = FontWeight.Bold)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.exportTwoReportFiles(context, ReportExportMode.LOGS_AND_REPORTS) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("export_logs_reports_btn"),
+                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ElectricCyan),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "Log & Respon (2 File)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.exportTwoReportFiles(context, ReportExportMode.ALL) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("export_two_reports_btn"),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "Semua (3 File)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
 
                     FlowRow(

@@ -1325,11 +1325,22 @@
       if (state) render();
     });
   });
-  $('exportReportsBtn').addEventListener('click', async () => {
-    const res = await api.exportReports();
-    if (res?.ok) showToast(`${res.files?.length || 0} file laporan disimpan ke ${res.dir}`);
-    else if (res?.reason === 'empty') showToast('Belum ada status data, laporan, atau log tercatat');
-  });
+  async function handleExportReports(mode) {
+    const res = await api.exportReports(mode);
+    if (res?.ok) {
+      showToast(`${res.files?.length || 0} file laporan disimpan ke ${res.dir}`);
+    } else if (res?.reason === 'empty') {
+      const msg = mode === 'STATUS_ONLY'
+        ? 'Belum ada data berstatus SUKSES atau GAGAL'
+        : mode === 'LOGS_AND_REPORTS'
+          ? 'Belum ada laporan respon server maupun log kegiatan'
+          : 'Belum ada status data, laporan, atau log tercatat';
+      showToast(msg);
+    }
+  }
+  $('exportStatusOnlyBtn').addEventListener('click', () => handleExportReports('STATUS_ONLY'));
+  $('exportLogsReportsBtn').addEventListener('click', () => handleExportReports('LOGS_AND_REPORTS'));
+  $('exportReportsBtn').addEventListener('click', () => handleExportReports('ALL'));
   $('clearAllReportsBtn').addEventListener('click', async () => {
     if (confirm('Hapus semua laporan respon server & log kegiatan? (Data CSV & statusnya tidak dihapus)')) {
       await api.clearAllReports();

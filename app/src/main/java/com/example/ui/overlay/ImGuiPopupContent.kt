@@ -96,6 +96,7 @@ import com.example.engine.AutomationCoordinator
 import com.example.engine.BotMoodState
 import com.example.engine.ConsoleLine
 import com.example.engine.ProfileRunState
+import com.example.engine.ReportExportMode
 import com.example.engine.ReportExportResult
 import com.example.engine.ReportExporter
 import com.example.engine.RunPhase
@@ -526,13 +527,17 @@ fun ImGuiFloatingHud(
                     else -> ImGuiLogTab(
                         lines = consoleLines,
                         onClear = { coordinator.clearConsoleDisplayOnly() },
-                        onExportReports = {
+                        onExportReports = { mode ->
                             val appContext = context.applicationContext
                             scope.launch {
                                 val message = try {
-                                    when (val result = ReportExporter.exportAndShareReports(context, coordinator.repository, settings)) {
+                                    when (val result = ReportExporter.exportAndShareReports(context, coordinator.repository, settings, mode)) {
                                         ReportExportResult.Busy -> "Sedang menyiapkan laporan..."
-                                        ReportExportResult.Empty -> "Belum ada laporan tercatat."
+                                        ReportExportResult.Empty -> when (mode) {
+                                            ReportExportMode.STATUS_ONLY -> "Belum ada data SUKSES / GAGAL."
+                                            ReportExportMode.LOGS_AND_REPORTS -> "Belum ada log / respon server."
+                                            ReportExportMode.ALL -> "Belum ada laporan tercatat."
+                                        }
                                         is ReportExportResult.Success -> {
                                             if (result.savedToDownloadsCount > 0 && result.savedLocation != null) {
                                                 "${result.savedToDownloadsCount} file disimpan ke ${result.savedLocation}"
@@ -1157,33 +1162,63 @@ private fun ImGuiCsvTab(
 private fun ImGuiLogTab(
     lines: List<ConsoleLine>,
     onClear: () -> Unit,
-    onExportReports: () -> Unit
+    onExportReports: (ReportExportMode) -> Unit
 ) {
+    var showExportMenu by remember { mutableStateOf(false) }
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .clickable { onExportReports() },
-                color = NeonEmerald.copy(alpha = 0.2f),
-                border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.6f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+            Box {
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { showExportMenu = true },
+                    color = NeonEmerald.copy(alpha = 0.2f),
+                    border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.6f))
                 ) {
-                    Icon(Icons.Default.Download, null, tint = NeonEmerald, modifier = Modifier.size(12.dp))
-                    Text(
-                        text = "LAPORAN (2 FILE)",
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 9.sp,
-                        color = NeonEmerald
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.Download, null, tint = NeonEmerald, modifier = Modifier.size(12.dp))
+                        Text(
+                            text = "UNDUH LAPORAN ▾",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp,
+                            color = NeonEmerald
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = showExportMenu,
+                    onDismissRequest = { showExportMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Status Data Saja (1 File)", fontSize = 12.sp) },
+                        onClick = {
+                            showExportMenu = false
+                            onExportReports(ReportExportMode.STATUS_ONLY)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Log & Respon Server (2 File)", fontSize = 12.sp) },
+                        onClick = {
+                            showExportMenu = false
+                            onExportReports(ReportExportMode.LOGS_AND_REPORTS)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Semua Laporan (3 File)", fontSize = 12.sp) },
+                        onClick = {
+                            showExportMenu = false
+                            onExportReports(ReportExportMode.ALL)
+                        }
                     )
                 }
             }

@@ -338,8 +338,14 @@
   function renderLogTab(body, consoleLines) {
     body.appendChild(
       h('div', { class: 'btn-row' },
-        h('button', { class: 'btn ghost grow', style: 'padding: 4px;', text: 'Bersihkan', onClick: () => api.clearConsole() }),
-        h('button', { class: 'btn emerald grow', style: 'padding: 4px;', text: 'Ekspor (.txt)', onClick: () => api.exportReports() })
+        h('button', { class: 'btn emerald grow', style: 'padding: 4px;', text: 'Status Data', onClick: () => api.exportReports('STATUS_ONLY') }),
+        h('button', { class: 'btn cyan grow', style: 'padding: 4px;', text: 'Log & Respon', onClick: () => api.exportReports('LOGS_AND_REPORTS') })
+      )
+    );
+    body.appendChild(
+      h('div', { class: 'btn-row' },
+        h('button', { class: 'btn ghost grow', style: 'padding: 4px;', text: 'Semua (3 File)', onClick: () => api.exportReports('ALL') }),
+        h('button', { class: 'btn ghost grow', style: 'padding: 4px;', text: 'Bersihkan', onClick: () => api.clearConsole() })
       )
     );
     const box = h('div', { class: 'mini-log' },

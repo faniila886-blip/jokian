@@ -545,7 +545,7 @@ function registerIpcHandlers() {
   // Reports & Logs
   ipcMain.handle('logs:clear-console', () => { coordinator.clearConsoleDisplayOnly(); return { ok: true }; });
   ipcMain.handle('logs:clear-all', () => { coordinator.clearAllReportsAndLogs(); return { ok: true }; });
-  ipcMain.handle('reports:export', async () => {
+  ipcMain.handle('reports:export', async (_ev, mode) => {
     const parent = (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) ? mainWindow : undefined;
     const csvRows = store.getCsvRows();
     return exportTwoReportFiles({
@@ -555,7 +555,8 @@ function registerIpcHandlers() {
       settings: store.getSettings(),
       totalRows: csvRows.length,
       csvDatasets: store.getCsvDatasets(),
-      csvRows
+      csvRows,
+      mode: mode || 'ALL'
     });
   });
   ipcMain.handle('reports:get-detail', (_ev, reportId) => {

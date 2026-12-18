@@ -48,7 +48,7 @@ contextBridge.exposeInMainWorld('gformApi', {
   // Reports & Logs
   clearConsole: () => ipcRenderer.invoke('logs:clear-console'),
   clearAllReports: () => ipcRenderer.invoke('logs:clear-all'),
-  exportReports: () => ipcRenderer.invoke('reports:export'),
+  exportReports: (mode = 'ALL') => ipcRenderer.invoke('reports:export', mode),
   getReportDetail: (reportId) => ipcRenderer.invoke('reports:get-detail', reportId),
 
   // WA Web controls

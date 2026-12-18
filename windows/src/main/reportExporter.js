@@ -166,19 +166,30 @@ async function exportTwoReportFiles({
   settings,
   totalRows,
   csvDatasets = [],
-  csvRows = []
+  csvRows = [],
+  mode = 'ALL'
 }) {
-  const statusEntries = buildStatusEntries(csvDatasets, csvRows);
-  if (
-    (!reports || reports.length === 0) &&
-    (!activityLogs || activityLogs.length === 0) &&
-    statusEntries.length === 0
-  ) {
-    return { ok: false, reason: 'empty' };
+  const normalizedMode = (mode === 'STATUS_ONLY' || mode === 'LOGS_AND_REPORTS') ? mode : 'ALL';
+  const includeStatus = normalizedMode === 'STATUS_ONLY' || normalizedMode === 'ALL';
+  const includeReports = normalizedMode === 'LOGS_AND_REPORTS' || normalizedMode === 'ALL';
+  const includeLogs = normalizedMode === 'LOGS_AND_REPORTS' || normalizedMode === 'ALL';
+
+  const statusEntries = includeStatus ? buildStatusEntries(csvDatasets, csvRows) : [];
+  const hasReports = includeReports && reports && reports.length > 0;
+  const hasLogs = includeLogs && activityLogs && activityLogs.length > 0;
+
+  if (!hasReports && !hasLogs && statusEntries.length === 0) {
+    return { ok: false, reason: 'empty', mode: normalizedMode };
   }
 
+  const dialogTitle = normalizedMode === 'STATUS_ONLY'
+    ? 'Pilih Folder Tujuan Simpan Status Data (1 File)'
+    : normalizedMode === 'LOGS_AND_REPORTS'
+      ? 'Pilih Folder Tujuan Simpan Log & Respon (2 File)'
+      : 'Pilih Folder Tujuan Simpan Laporan (3 File)';
+
   const pick = await dialog.showOpenDialog(parentWindow || undefined, {
-    title: 'Pilih Folder Tujuan Simpan Laporan (3 File)',
+    title: dialogTitle,
     properties: ['openDirectory', 'createDirectory']
   });
   if (pick.canceled || !pick.filePaths || pick.filePaths.length === 0) {
@@ -194,12 +205,12 @@ async function exportTwoReportFiles({
     fs.writeFileSync(file, buildStatusDataContent(statusEntries), 'utf8');
     saved.push(file);
   }
-  if (reports && reports.length > 0) {
+  if (hasReports) {
     const file = path.join(outDir, `laporan_respon_server_${stamp}.txt`);
     fs.writeFileSync(file, buildReportContent(reports), 'utf8');
     saved.push(file);
   }
-  if (activityLogs && activityLogs.length > 0) {
+  if (hasLogs) {
     const file = path.join(outDir, `log_kegiatan_bot_${stamp}.txt`);
     fs.writeFileSync(file, buildActivityLogContent(activityLogs, settings, totalRows), 'utf8');
     saved.push(file);
@@ -207,9 +218,9 @@ async function exportTwoReportFiles({
 
   if (saved.length > 0) {
     shell.openPath(outDir);
-    return { ok: true, dir: outDir, files: saved };
+    return { ok: true, dir: outDir, files: saved, mode: normalizedMode };
   }
-  return { ok: false, reason: 'empty' };
+  return { ok: false, reason: 'empty', mode: normalizedMode };
 }
 
 module.exports = {
