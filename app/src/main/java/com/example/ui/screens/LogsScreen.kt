@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +34,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,12 +50,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ActivityLogEntity
 import com.example.data.model.ApiReportEntity
+import com.example.engine.DataStatusEntry
+import com.example.engine.ReportExporter
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.ElectricCyan
@@ -65,14 +71,31 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LogsScreen(viewModel: MainViewModel) {
     val context = LocalContext.current
     val reports by viewModel.recentReports.collectAsStateWithLifecycle()
     val activityLogs by viewModel.recentActivityLogs.collectAsStateWithLifecycle()
+    val csvDatasets by viewModel.csvDatasets.collectAsStateWithLifecycle()
+    val csvRows by viewModel.csvRows.collectAsStateWithLifecycle()
 
-    var sectionTab by remember { mutableStateOf("REPORTS") } // REPORTS or ACTIVITY
+    var sectionTab by remember { mutableStateOf("STATUS") } // STATUS, REPORTS, ACTIVITY
+    var statusFilterMode by remember { mutableStateOf("ALL") } // ALL, SUKSES, GAGAL
     var filterMode by remember { mutableStateOf("ALL") }
+
+    val statusEntries = remember(csvDatasets, csvRows) {
+        ReportExporter.buildStatusEntries(csvDatasets, csvRows)
+    }
+    val suksesDataCount = remember(statusEntries) { statusEntries.count { it.isSuccess } }
+    val gagalDataCount = remember(statusEntries) { statusEntries.size - suksesDataCount }
+    val filteredStatusEntries = remember(statusEntries, statusFilterMode) {
+        when (statusFilterMode) {
+            "SUKSES" -> statusEntries.filter { it.isSuccess }
+            "GAGAL" -> statusEntries.filter { !it.isSuccess }
+            else -> statusEntries
+        }
+    }
 
     val filteredReports = remember(reports, filterMode) {
         when (filterMode) {
@@ -97,12 +120,25 @@ fun LogsScreen(viewModel: MainViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Laporan Respon & Log Bot", style = MaterialTheme.typography.titleLarge)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Laporan & Log Bot", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                text = "Data: ${statusEntries.size} (SUKSES $suksesDataCount • GAGAL $gagalDataCount) • API: ${reports.size}",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         IconButton(
                             onClick = { viewModel.clearAllReportsAndLogs() },
                             modifier = Modifier.testTag("clear_logs_btn")
                         ) {
-                            Icon(Icons.Default.DeleteSweep, contentDescription = "Hapus semua laporan & log")
+                            Icon(
+                                imageVector = Icons.Default.DeleteSweep,
+                                contentDescription = "Hapus laporan API dan log aktivitas (data CSV tetap aman)"
+                            )
                         }
                     }
 
@@ -116,60 +152,154 @@ fun LogsScreen(viewModel: MainViewModel) {
                             contentColor = ObsidianBg
                         )
                     ) {
-                        Icon(Icons.Default.Download, null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Unduh / Bagikan Laporan (2 File .txt)", fontWeight = FontWeight.Bold)
+                        Text("Unduh / Bagikan Laporan (3 File .txt)", fontWeight = FontWeight.Bold)
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = sectionTab == "STATUS",
+                            onClick = { sectionTab = "STATUS" },
+                            label = { Text("Status Data (${statusEntries.size})") },
+                            modifier = Modifier.testTag("logs_tab_status")
+                        )
                         FilterChip(
                             selected = sectionTab == "REPORTS",
                             onClick = { sectionTab = "REPORTS" },
-                            label = { Text("Laporan API (${reports.size})") }
+                            label = { Text("Laporan API (${reports.size})") },
+                            modifier = Modifier.testTag("logs_tab_reports")
                         )
                         FilterChip(
                             selected = sectionTab == "ACTIVITY",
                             onClick = { sectionTab = "ACTIVITY" },
-                            label = { Text("Log Aktivitas (${activityLogs.size})") }
+                            label = { Text("Log Aktivitas (${activityLogs.size})") },
+                            modifier = Modifier.testTag("logs_tab_activity")
                         )
                     }
 
-                    if (sectionTab == "REPORTS") {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = filterMode == "ALL",
-                                onClick = { filterMode = "ALL" },
-                                label = { Text("Semua (${reports.size})") }
-                            )
-                            FilterChip(
-                                selected = filterMode == "SUKSES",
-                                onClick = { filterMode = "SUKSES" },
-                                label = { Text("SUKSES (${reports.count { it.outcome == "SUKSES" }})") }
-                            )
-                            FilterChip(
-                                selected = filterMode == "GAGAL",
-                                onClick = { filterMode = "GAGAL" },
-                                label = { Text("GAGAL (${reports.count { it.outcome != "SUKSES" }})") }
-                            )
+                    when (sectionTab) {
+                        "STATUS" -> {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                FilterChip(
+                                    selected = statusFilterMode == "ALL",
+                                    onClick = { statusFilterMode = "ALL" },
+                                    label = { Text("Semua (${statusEntries.size})") },
+                                    modifier = Modifier.testTag("status_filter_all")
+                                )
+                                FilterChip(
+                                    selected = statusFilterMode == "SUKSES",
+                                    onClick = { statusFilterMode = "SUKSES" },
+                                    label = { Text("SUKSES ($suksesDataCount)") },
+                                    modifier = Modifier.testTag("status_filter_sukses"),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = NeonEmerald.copy(alpha = 0.18f),
+                                        selectedLabelColor = NeonEmerald
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = statusFilterMode == "SUKSES",
+                                        selectedBorderColor = NeonEmerald
+                                    )
+                                )
+                                FilterChip(
+                                    selected = statusFilterMode == "GAGAL",
+                                    onClick = { statusFilterMode = "GAGAL" },
+                                    label = { Text("GAGAL ($gagalDataCount)") },
+                                    modifier = Modifier.testTag("status_filter_gagal"),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = CoralRed.copy(alpha = 0.18f),
+                                        selectedLabelColor = CoralRed
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = statusFilterMode == "GAGAL",
+                                        selectedBorderColor = CoralRed
+                                    )
+                                )
+                            }
+                        }
+
+                        "REPORTS" -> {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                FilterChip(
+                                    selected = filterMode == "ALL",
+                                    onClick = { filterMode = "ALL" },
+                                    label = { Text("Semua (${reports.size})") }
+                                )
+                                FilterChip(
+                                    selected = filterMode == "SUKSES",
+                                    onClick = { filterMode = "SUKSES" },
+                                    label = { Text("SUKSES (${reports.count { it.outcome == "SUKSES" }})") }
+                                )
+                                FilterChip(
+                                    selected = filterMode == "GAGAL",
+                                    onClick = { filterMode = "GAGAL" },
+                                    label = { Text("GAGAL (${reports.count { it.outcome != "SUKSES" }})") }
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (sectionTab == "REPORTS") {
-                if (filteredReports.isEmpty()) {
-                    item { EmptyReportsCard("Belum Ada Laporan Respon Server") }
-                } else {
-                    items(filteredReports, key = { "report_${it.id}" }) { report ->
-                        ApiReportCard(report = report)
+            when (sectionTab) {
+                "STATUS" -> {
+                    if (filteredStatusEntries.isEmpty()) {
+                        val emptyTitle = when (statusFilterMode) {
+                            "SUKSES" -> "Belum Ada Data SUKSES"
+                            "GAGAL" -> "Belum Ada Data GAGAL"
+                            else -> "Belum Ada Laporan Status Data"
+                        }
+                        item {
+                            EmptyReportsCard(
+                                title = emptyTitle,
+                                subtitle = "Data CSV yang sudah selesai diproses (SUKSES atau GAGAL) tampil otomatis di sini dengan NAMA CSV, NAMA, NO KENDARAAN, dan STATUS, lalu ikut diunduh sebagai file ke-3 (laporan_status_data)."
+                            )
+                        }
+                    } else {
+                        items(filteredStatusEntries, key = { "status_${it.rowId}" }) { entry ->
+                            DataStatusRowCard(entry = entry)
+                        }
                     }
                 }
-            } else {
-                if (activityLogs.isEmpty()) {
-                    item { EmptyReportsCard("Belum Ada Log Aktivitas Bot") }
-                } else {
-                    items(activityLogs, key = { "activity_${it.id}" }) { log ->
-                        ActivityLogRowCard(log = log)
+
+                "REPORTS" -> {
+                    if (filteredReports.isEmpty()) {
+                        item {
+                            EmptyReportsCard(
+                                title = "Belum Ada Laporan Respon Server",
+                                subtitle = "Setiap tembakan API Google Form (attempt, status code, tok/tag, headers, dan response body) tercatat lengkap untuk diekspor menjadi 3 file laporan bersama status data dan log kegiatan."
+                            )
+                        }
+                    } else {
+                        items(filteredReports, key = { "report_${it.id}" }) { report ->
+                            ApiReportCard(report = report)
+                        }
+                    }
+                }
+
+                else -> {
+                    if (activityLogs.isEmpty()) {
+                        item {
+                            EmptyReportsCard(
+                                title = "Belum Ada Log Aktivitas Bot",
+                                subtitle = "Seluruh aktivitas bot tercatat lengkap untuk diekspor menjadi 3 file laporan bersama status data dan respon server."
+                            )
+                        }
+                    } else {
+                        items(activityLogs, key = { "activity_${it.id}" }) { log ->
+                            ActivityLogRowCard(log = log)
+                        }
                     }
                 }
             }
@@ -178,7 +308,74 @@ fun LogsScreen(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun EmptyReportsCard(title: String) {
+private fun DataStatusRowCard(entry: DataStatusEntry) {
+    val statusColor = if (entry.isSuccess) NeonEmerald else CoralRed
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("data_status_card_${entry.rowId}"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "NAMA CSV: ${entry.csvName}",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ElectricCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "NAMA: ${entry.nama}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "NO KENDARAAN: ${entry.nomor}",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Surface(
+                color = statusColor.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
+            ) {
+                Text(
+                    text = entry.statusLabel,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = statusColor,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyReportsCard(title: String, subtitle: String) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -197,11 +394,12 @@ private fun EmptyReportsCard(title: String) {
                 tint = ElectricCyan,
                 modifier = Modifier.size(40.dp)
             )
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
             Text(
-                text = "Setiap tembakan API Google Form (termasuk attempt, status code, tok/tag, headers, dan response body) tercatat lengkap untuk diekspor menjadi 2 file laporan.",
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
             )
         }
     }

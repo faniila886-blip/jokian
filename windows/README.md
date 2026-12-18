@@ -8,7 +8,7 @@ Aplikasi desktop Windows (Electron) hasil porting penuh dari **GForm Joki Androi
 - **Clipboard PC Watcher** (opsional: otomatis tangkap link `forms.gle/` saat Anda menekan `Ctrl+C` di WhatsApp Desktop/browser).
 - **Popup ImGui HUD Always-On-Top** (bisa ditarik, diperkecil jadi bubble spinner, kontrol BOT/AKUN/CSV/LOG langsung di atas aplikasi lain).
 - **Multi-CSV & Editor Lengkap** (impor file CSV lokal, **impor via link / folder Google Drive / Google Sheets** dengan opsi timpa otomatis berdasarkan nama file, buat/tempel CSV, edit/tambah/hapus baris, edit teks CSV mentah, pembagian baris per-profile atau round-robin).
-- **Engine Google Form API** (Mode Normal & Mode Ngengkel tanpa batas jumlah spam shot + interval acak min–max ms, kompres foto otomatis 3–5 KB dari Google Drive / URL / file lokal PC, sinkronisasi draft basi otomatis, dan ekspor 2 file laporan `.txt`).
+- **Engine Google Form API** (Mode Normal & Mode Ngengkel tanpa batas jumlah spam shot + interval acak min–max ms, kompres foto otomatis 3–5 KB dari Google Drive / URL / file lokal PC, sinkronisasi draft basi otomatis, dan ekspor 3 file laporan `.txt` — status data, respon server, log kegiatan).
 
 ## Cara Build `.exe` Otomatis di GitHub Actions
 

@@ -547,12 +547,15 @@ function registerIpcHandlers() {
   ipcMain.handle('logs:clear-all', () => { coordinator.clearAllReportsAndLogs(); return { ok: true }; });
   ipcMain.handle('reports:export', async () => {
     const parent = (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) ? mainWindow : undefined;
+    const csvRows = store.getCsvRows();
     return exportTwoReportFiles({
       parentWindow: parent,
       reports: store.getReports(),
       activityLogs: store.getActivityLogs(),
       settings: store.getSettings(),
-      totalRows: store.getCsvRows().length
+      totalRows: csvRows.length,
+      csvDatasets: store.getCsvDatasets(),
+      csvRows
     });
   });
   ipcMain.handle('reports:get-detail', (_ev, reportId) => {

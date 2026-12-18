@@ -564,6 +564,10 @@ class AutomationCoordinator(
                 var successCount = 0
                 var globalMaxCompleted = -1
                 var globalTotalRows = 0
+                val succeededRowIds = results
+                    .filter { (_, res) -> res.outcome == "success" }
+                    .map { (_, res) -> res.row.id }
+                    .toSet()
 
                 results.forEach { (assignment, res) ->
                     val ok = res.outcome == "success"
@@ -583,7 +587,7 @@ class AutomationCoordinator(
                         } else {
                             repository.setProfileCsvRowIndex(assignment.profile.id, nextRow)
                         }
-                    } else if (res.outcome == "failed" || res.outcome == "closed") {
+                    } else if ((res.outcome == "failed" || res.outcome == "closed") && res.row.id !in succeededRowIds) {
                         repository.updateCsvRowStatus(res.row.id, "FAILED")
                     }
 

@@ -4,6 +4,8 @@
   const api = window.gformApi;
   let state = null;
   let activeTab = 'hud';
+  let activeLogSubTab = 'status';
+  let statusDataFilter = 'ALL';
   let selectedCsvDatasetId = 0;
   let lastConsoleId = -1;
   let waWebMounted = false;
@@ -877,7 +879,7 @@
 
     renderProfilesTab(profiles, csvDatasets, csvRows);
     renderCsvTab(csvDatasets, csvRows, settings);
-    renderReportsTab(reports);
+    renderReportsTab(reports, csvDatasets, csvRows);
   }
 
   function renderProfilesTab(profiles, csvDatasets, csvRows) {
@@ -1059,9 +1061,106 @@
     }
   }
 
-  function renderReportsTab(reports) {
+  function buildStatusEntries(csvDatasets = [], csvRows = []) {
+    const datasetNameMap = new Map();
+    const datasetOrderMap = new Map();
+    csvDatasets.forEach((ds, idx) => {
+      datasetNameMap.set(ds.id, ds.name);
+      datasetOrderMap.set(ds.id, idx);
+    });
+
+    return csvRows
+      .filter((row) => {
+        const st = String(row.status || '').trim().toUpperCase();
+        return st === 'SUCCESS' || st === 'FAILED';
+      })
+      .sort((a, b) => {
+        const aOk = String(a.status || '').trim().toUpperCase() === 'SUCCESS' ? 0 : 1;
+        const bOk = String(b.status || '').trim().toUpperCase() === 'SUCCESS' ? 0 : 1;
+        if (aOk !== bOk) return aOk - bOk;
+        const aOrder = datasetOrderMap.has(a.datasetId) ? datasetOrderMap.get(a.datasetId) : Number.MAX_SAFE_INTEGER;
+        const bOrder = datasetOrderMap.has(b.datasetId) ? datasetOrderMap.get(b.datasetId) : Number.MAX_SAFE_INTEGER;
+        if (aOrder !== bOrder) return aOrder - bOrder;
+        return (a.rowIndex || 0) - (b.rowIndex || 0);
+      })
+      .map((row) => {
+        const mappedName = datasetNameMap.get(row.datasetId);
+        const csvName = mappedName && String(mappedName).trim()
+          ? String(mappedName).trim()
+          : (Number(row.datasetId) > 0 ? `CSV #${row.datasetId}` : '-');
+        const isSuccess = String(row.status || '').trim().toUpperCase() === 'SUCCESS';
+        return {
+          rowId: row.id,
+          csvName,
+          nama: String(row.nama || '').trim() || '-',
+          nomor: String(row.nomor || '').trim() || '-',
+          isSuccess,
+          statusLabel: isSuccess ? 'SUKSES' : 'GAGAL'
+        };
+      });
+  }
+
+  function renderReportsTab(reports = [], csvDatasets = [], csvRows = []) {
+    const statusEntries = buildStatusEntries(csvDatasets, csvRows);
+    const suksesDataCount = statusEntries.filter((e) => e.isSuccess).length;
+    const gagalDataCount = statusEntries.length - suksesDataCount;
+    const filteredStatus = statusDataFilter === 'SUKSES'
+      ? statusEntries.filter((e) => e.isSuccess)
+      : statusDataFilter === 'GAGAL'
+        ? statusEntries.filter((e) => !e.isSuccess)
+        : statusEntries;
+
     const okCount = reports.filter((r) => r.outcome === 'SUKSES').length;
-    $('reportsSummarySub').textContent = `${reports.length} respon terakhir (SUKSES: ${okCount} | GAGAL: ${reports.length - okCount})`;
+
+    const tabStatusBtn = $('logTabStatusBtn');
+    const tabReportsBtn = $('logTabReportsBtn');
+    tabStatusBtn.textContent = `Status Data (${statusEntries.length})`;
+    tabReportsBtn.textContent = `Respon Server (${reports.length})`;
+    tabStatusBtn.classList.toggle('active-cyan', activeLogSubTab === 'status');
+    tabReportsBtn.classList.toggle('active-cyan', activeLogSubTab === 'reports');
+
+    const filterAllBtn = $('statusFilterAllBtn');
+    const filterSuksesBtn = $('statusFilterSuksesBtn');
+    const filterGagalBtn = $('statusFilterGagalBtn');
+    filterAllBtn.textContent = `Semua (${statusEntries.length})`;
+    filterSuksesBtn.textContent = `SUKSES (${suksesDataCount})`;
+    filterGagalBtn.textContent = `GAGAL (${gagalDataCount})`;
+    filterAllBtn.classList.toggle('active-cyan', statusDataFilter === 'ALL');
+    filterSuksesBtn.classList.toggle('active', statusDataFilter === 'SUKSES');
+    filterGagalBtn.classList.toggle('active-red', statusDataFilter === 'GAGAL');
+
+    $('logStatusPane').classList.toggle('hidden', activeLogSubTab !== 'status');
+    $('logReportsPane').classList.toggle('hidden', activeLogSubTab !== 'reports');
+
+    if (activeLogSubTab === 'status') {
+      $('reportsSummarySub').textContent = `${statusEntries.length} data tercatat (SUKSES: ${suksesDataCount} | GAGAL: ${gagalDataCount})`;
+    } else {
+      $('reportsSummarySub').textContent = `${reports.length} respon terakhir (SUKSES: ${okCount} | GAGAL: ${reports.length - okCount})`;
+    }
+
+    const statusBody = $('dataStatusBody');
+    statusBody.textContent = '';
+    if (filteredStatus.length === 0) {
+      const emptyMsg = statusDataFilter === 'SUKSES'
+        ? 'Belum ada data berstatus SUKSES.'
+        : statusDataFilter === 'GAGAL'
+          ? 'Belum ada data berstatus GAGAL.'
+          : 'Belum ada data SUKSES / GAGAL. Hasil tiap baris CSV muncul otomatis di sini dan ikut diekspor ke laporan_status_data.';
+      statusBody.appendChild(h('tr', null, h('td', { colspan: '5', class: 'empty-state', text: emptyMsg })));
+    } else {
+      filteredStatus.forEach((entry, idx) => {
+        statusBody.appendChild(
+          h('tr', null,
+            h('td', { class: 'mono', text: String(idx + 1) }),
+            h('td', { class: 'mono', style: 'color: var(--cyan);', text: entry.csvName }),
+            h('td', { style: 'font-weight: 600;', text: entry.nama }),
+            h('td', { class: 'mono', text: entry.nomor }),
+            h('td', null, h('span', { class: `badge ${entry.isSuccess ? 'green' : 'red'}`, text: entry.statusLabel }))
+          )
+        );
+      });
+    }
+
     const tbody = $('reportsBody');
     tbody.textContent = '';
     if (reports.length === 0) {
@@ -1213,15 +1312,28 @@
   });
 
   // Reports
+  document.querySelectorAll('[data-log-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeLogSubTab = btn.dataset.logTab === 'reports' ? 'reports' : 'status';
+      if (state) render();
+    });
+  });
+  document.querySelectorAll('[data-status-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const f = btn.dataset.statusFilter;
+      statusDataFilter = (f === 'SUKSES' || f === 'GAGAL') ? f : 'ALL';
+      if (state) render();
+    });
+  });
   $('exportReportsBtn').addEventListener('click', async () => {
     const res = await api.exportReports();
-    if (res?.ok) showToast(`2 file laporan disimpan ke ${res.dir}`);
-    else if (res?.reason === 'empty') showToast('Belum ada laporan atau log tercatat');
+    if (res?.ok) showToast(`${res.files?.length || 0} file laporan disimpan ke ${res.dir}`);
+    else if (res?.reason === 'empty') showToast('Belum ada status data, laporan, atau log tercatat');
   });
   $('clearAllReportsBtn').addEventListener('click', async () => {
-    if (confirm('Hapus semua laporan & log kegiatan?')) {
+    if (confirm('Hapus semua laporan respon server & log kegiatan? (Data CSV & statusnya tidak dihapus)')) {
       await api.clearAllReports();
-      showToast('Laporan dibersihkan');
+      showToast('Log & laporan respon dibersihkan');
     }
   });
 

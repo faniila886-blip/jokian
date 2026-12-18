@@ -526,12 +526,16 @@ fun ImGuiFloatingHud(
                             scope.launch {
                                 val reports = coordinator.repository.getAllReportsOnce()
                                 val logs = coordinator.repository.getAllActivityLogsOnce()
+                                val datasets = coordinator.repository.getCsvDatasetsOnce()
+                                val rows = coordinator.repository.getCsvRowsOnce()
                                 val ok = ReportExporter.exportAndShareBothFiles(
                                     context = context,
                                     reports = reports,
                                     activityLogs = logs,
                                     settings = settings,
-                                    totalRows = allCsvRows.size
+                                    totalRows = rows.size,
+                                    csvDatasets = datasets,
+                                    csvRows = rows
                                 )
                                 if (!ok) {
                                     Toast.makeText(context, "Belum ada laporan tercatat.", Toast.LENGTH_SHORT).show()

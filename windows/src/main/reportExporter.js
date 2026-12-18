@@ -75,13 +75,110 @@ function buildActivityLogContent(logs, settings, totalRows) {
   return lines.join('\r\n');
 }
 
-async function exportTwoReportFiles({ parentWindow, reports, activityLogs, settings, totalRows }) {
-  if ((!reports || reports.length === 0) && (!activityLogs || activityLogs.length === 0)) {
+function buildStatusEntries(csvDatasets = [], csvRows = []) {
+  const datasetNameMap = new Map();
+  const datasetOrderMap = new Map();
+  (csvDatasets || []).forEach((ds, idx) => {
+    datasetNameMap.set(ds.id, ds.name);
+    datasetOrderMap.set(ds.id, idx);
+  });
+
+  return (csvRows || [])
+    .filter((row) => {
+      const st = String(row.status || '').trim().toUpperCase();
+      return st === 'SUCCESS' || st === 'FAILED';
+    })
+    .sort((a, b) => {
+      const aOk = String(a.status || '').trim().toUpperCase() === 'SUCCESS' ? 0 : 1;
+      const bOk = String(b.status || '').trim().toUpperCase() === 'SUCCESS' ? 0 : 1;
+      if (aOk !== bOk) return aOk - bOk;
+      const aOrder = datasetOrderMap.has(a.datasetId) ? datasetOrderMap.get(a.datasetId) : Number.MAX_SAFE_INTEGER;
+      const bOrder = datasetOrderMap.has(b.datasetId) ? datasetOrderMap.get(b.datasetId) : Number.MAX_SAFE_INTEGER;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+      return (a.rowIndex || 0) - (b.rowIndex || 0);
+    })
+    .map((row) => {
+      const mappedName = datasetNameMap.get(row.datasetId);
+      const csvName = mappedName && String(mappedName).trim()
+        ? String(mappedName).trim()
+        : (Number(row.datasetId) > 0 ? `CSV #${row.datasetId}` : '-');
+      const isSuccess = String(row.status || '').trim().toUpperCase() === 'SUCCESS';
+      const nama = String(row.nama || '').trim() || '-';
+      const nomor = String(row.nomor || '').trim() || '-';
+      return {
+        rowId: row.id,
+        csvName,
+        nama,
+        nomor,
+        isSuccess,
+        statusLabel: isSuccess ? 'SUKSES' : 'GAGAL'
+      };
+    });
+}
+
+function buildStatusDataContent(entries) {
+  const suksesList = entries.filter((e) => e.isSuccess);
+  const gagalList = entries.filter((e) => !e.isSuccess);
+  const lines = [
+    '================================================================================',
+    'LAPORAN STATUS DATA (SUKSES & GAGAL) - GFORM JOKI BY RICH (WA: 085155369470)',
+    `Waktu Generate : ${fmtDateTime(Date.now())}`,
+    `Total Data     : ${entries.length} (SUKSES: ${suksesList.length} | GAGAL: ${gagalList.length})`,
+    '================================================================================',
+    ''
+  ];
+
+  lines.push(`--- SUKSES (${suksesList.length}) ---`);
+  if (suksesList.length === 0) {
+    lines.push('(tidak ada data)');
+    lines.push('');
+  } else {
+    suksesList.forEach((item, idx) => {
+      lines.push(`${idx + 1}. NAMA CSV     : ${item.csvName}`);
+      lines.push(`   NAMA         : ${item.nama}`);
+      lines.push(`   NO KENDARAAN : ${item.nomor}`);
+      lines.push(`   STATUS       : ${item.statusLabel}`);
+      lines.push('');
+    });
+  }
+
+  lines.push(`--- GAGAL (${gagalList.length}) ---`);
+  if (gagalList.length === 0) {
+    lines.push('(tidak ada data)');
+    lines.push('');
+  } else {
+    gagalList.forEach((item, idx) => {
+      lines.push(`${idx + 1}. NAMA CSV     : ${item.csvName}`);
+      lines.push(`   NAMA         : ${item.nama}`);
+      lines.push(`   NO KENDARAAN : ${item.nomor}`);
+      lines.push(`   STATUS       : ${item.statusLabel}`);
+      lines.push('');
+    });
+  }
+
+  return lines.join('\r\n');
+}
+
+async function exportTwoReportFiles({
+  parentWindow,
+  reports,
+  activityLogs,
+  settings,
+  totalRows,
+  csvDatasets = [],
+  csvRows = []
+}) {
+  const statusEntries = buildStatusEntries(csvDatasets, csvRows);
+  if (
+    (!reports || reports.length === 0) &&
+    (!activityLogs || activityLogs.length === 0) &&
+    statusEntries.length === 0
+  ) {
     return { ok: false, reason: 'empty' };
   }
 
   const pick = await dialog.showOpenDialog(parentWindow || undefined, {
-    title: 'Pilih Folder Tujuan Simpan Laporan (2 File)',
+    title: 'Pilih Folder Tujuan Simpan Laporan (3 File)',
     properties: ['openDirectory', 'createDirectory']
   });
   if (pick.canceled || !pick.filePaths || pick.filePaths.length === 0) {
@@ -92,6 +189,11 @@ async function exportTwoReportFiles({ parentWindow, reports, activityLogs, setti
   const stamp = fmtStamp();
   const saved = [];
 
+  if (statusEntries.length > 0) {
+    const file = path.join(outDir, `laporan_status_data_${stamp}.txt`);
+    fs.writeFileSync(file, buildStatusDataContent(statusEntries), 'utf8');
+    saved.push(file);
+  }
   if (reports && reports.length > 0) {
     const file = path.join(outDir, `laporan_respon_server_${stamp}.txt`);
     fs.writeFileSync(file, buildReportContent(reports), 'utf8');
@@ -111,5 +213,6 @@ async function exportTwoReportFiles({ parentWindow, reports, activityLogs, setti
 }
 
 module.exports = {
+  buildStatusEntries,
   exportTwoReportFiles
 };

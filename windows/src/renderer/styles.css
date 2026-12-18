@@ -650,6 +650,18 @@ tr:last-child td {
   color: var(--emerald);
   font-weight: 700;
 }
+.chip.active-cyan {
+  background: var(--cyan-soft);
+  border-color: var(--cyan);
+  color: var(--cyan);
+  font-weight: 700;
+}
+.chip.active-red {
+  background: var(--red-soft);
+  border-color: var(--red);
+  color: var(--red);
+  font-weight: 700;
+}
 
 .modal-backdrop {
   position: fixed;

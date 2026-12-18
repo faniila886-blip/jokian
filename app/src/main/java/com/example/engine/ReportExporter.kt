@@ -6,11 +6,23 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import com.example.data.model.ActivityLogEntity
 import com.example.data.model.ApiReportEntity
+import com.example.data.model.CsvDatasetEntity
+import com.example.data.model.CsvRowEntity
 import com.example.data.repository.AppSettings
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+data class DataStatusEntry(
+    val rowId: Long,
+    val csvName: String,
+    val nama: String,
+    val nomor: String,
+    val isSuccess: Boolean
+) {
+    val statusLabel: String get() = if (isSuccess) "SUKSES" else "GAGAL"
+}
 
 object ReportExporter {
 
@@ -18,18 +30,65 @@ object ReportExporter {
     private val msFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     private val fileStampFmt = SimpleDateFormat("yyyy-MM-dd'T'HH-mm-ss", Locale.US)
 
+    fun buildStatusEntries(
+        csvDatasets: List<CsvDatasetEntity>,
+        csvRows: List<CsvRowEntity>
+    ): List<DataStatusEntry> {
+        val datasetNameMap = csvDatasets.associate { it.id to it.name }
+        val datasetOrderMap = csvDatasets.mapIndexed { idx, ds -> ds.id to idx }.toMap()
+
+        return csvRows
+            .filter { row ->
+                val st = row.status.trim().uppercase(Locale.US)
+                st == "SUCCESS" || st == "FAILED"
+            }
+            .sortedWith(
+                compareBy<CsvRowEntity>(
+                    { if (it.status.trim().equals("SUCCESS", ignoreCase = true)) 0 else 1 },
+                    { datasetOrderMap[it.datasetId] ?: Int.MAX_VALUE },
+                    { it.rowIndex }
+                )
+            )
+            .map { row ->
+                val csvName = datasetNameMap[row.datasetId]?.takeIf { it.isNotBlank() }
+                    ?: if (row.datasetId > 0L) "CSV #${row.datasetId}" else "-"
+                DataStatusEntry(
+                    rowId = row.id,
+                    csvName = csvName,
+                    nama = row.nama.trim().ifBlank { "-" },
+                    nomor = row.nomor.trim().ifBlank { "-" },
+                    isSuccess = row.status.trim().equals("SUCCESS", ignoreCase = true)
+                )
+            }
+    }
+
     fun exportAndShareBothFiles(
         context: Context,
         reports: List<ApiReportEntity>,
         activityLogs: List<ActivityLogEntity>,
         settings: AppSettings,
-        totalRows: Int
+        totalRows: Int,
+        csvDatasets: List<CsvDatasetEntity> = emptyList(),
+        csvRows: List<CsvRowEntity> = emptyList()
     ): Boolean {
-        if (reports.isEmpty() && activityLogs.isEmpty()) return false
+        val statusEntries = buildStatusEntries(csvDatasets, csvRows)
+        if (reports.isEmpty() && activityLogs.isEmpty() && statusEntries.isEmpty()) return false
 
         val dir = File(context.cacheDir, "reports").apply { mkdirs() }
         val stamp = fileStampFmt.format(Date())
         val uris = ArrayList<Uri>()
+
+        if (statusEntries.isNotEmpty()) {
+            val statusFile = File(dir, "laporan_status_data_$stamp.txt")
+            statusFile.writeText(buildStatusDataFileContent(statusEntries))
+            uris.add(
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    statusFile
+                )
+            )
+        }
 
         if (reports.isNotEmpty()) {
             val reportFile = File(dir, "laporan_respon_server_$stamp.txt")
@@ -62,17 +121,55 @@ object ReportExporter {
             putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(shareIntent, "Simpan / Bagikan Laporan (2 File)")
+        val chooser = Intent.createChooser(shareIntent, "Simpan / Bagikan Laporan (${uris.size} File)")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(chooser)
         return true
+    }
+
+    private fun buildStatusDataFileContent(entries: List<DataStatusEntry>): String {
+        val suksesList = entries.filter { it.isSuccess }
+        val gagalList = entries.filter { !it.isSuccess }
+        val sb = StringBuilder()
+        sb.appendLine("================================================================================")
+        sb.appendLine("LAPORAN STATUS DATA (SUKSES & GAGAL) - GFORM JOKI BY RICH (WA: 085155369470)")
+        sb.appendLine("Waktu Generate : ${timeFmt.format(Date())}")
+        sb.appendLine("Total Data     : ${entries.size} (SUKSES: ${suksesList.size} | GAGAL: ${gagalList.size})")
+        sb.appendLine("================================================================================\n")
+
+        sb.appendLine("--- SUKSES (${suksesList.size}) ---")
+        if (suksesList.isEmpty()) {
+            sb.appendLine("(tidak ada data)\n")
+        } else {
+            suksesList.forEachIndexed { idx, item ->
+                sb.appendLine("${idx + 1}. NAMA CSV     : ${item.csvName}")
+                sb.appendLine("   NAMA         : ${item.nama}")
+                sb.appendLine("   NO KENDARAAN : ${item.nomor}")
+                sb.appendLine("   STATUS       : ${item.statusLabel}")
+                sb.appendLine()
+            }
+        }
+
+        sb.appendLine("--- GAGAL (${gagalList.size}) ---")
+        if (gagalList.isEmpty()) {
+            sb.appendLine("(tidak ada data)\n")
+        } else {
+            gagalList.forEachIndexed { idx, item ->
+                sb.appendLine("${idx + 1}. NAMA CSV     : ${item.csvName}")
+                sb.appendLine("   NAMA         : ${item.nama}")
+                sb.appendLine("   NO KENDARAAN : ${item.nomor}")
+                sb.appendLine("   STATUS       : ${item.statusLabel}")
+                sb.appendLine()
+            }
+        }
+        return sb.toString()
     }
 
     private fun buildReportFileContent(reports: List<ApiReportEntity>): String {
         val okCount = reports.count { it.outcome == "SUKSES" }
         val sb = StringBuilder()
         sb.appendLine("================================================================================")
-        sb.appendLine("LAPORAN SEMUA RESPON SERVER (SUKSES & GAGAL) - GOOGLE FORM BOT (MULTI-PROFILE)")
+        sb.appendLine("LAPORAN SEMUA RESPON SERVER (SUKSES & GAGAL) - GFORM JOKI BY RICH")
         sb.appendLine("Waktu Generate : ${timeFmt.format(Date())}")
         sb.appendLine("Total Respon   : ${reports.size} (SUKSES: $okCount | GAGAL/NON-SUKSES: ${reports.size - okCount})")
         sb.appendLine("================================================================================\n")

@@ -818,18 +818,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val reports = repository.getAllReportsOnce()
             val logs = repository.getAllActivityLogsOnce()
-            val rowsCount = repository.getCsvRowsOnce().size
+            val datasets = repository.getCsvDatasetsOnce()
+            val rows = repository.getCsvRowsOnce()
             val ok = ReportExporter.exportAndShareBothFiles(
                 context = context,
                 reports = reports,
                 activityLogs = logs,
                 settings = settings.value,
-                totalRows = rowsCount
+                totalRows = rows.size,
+                csvDatasets = datasets,
+                csvRows = rows
             )
             if (!ok) {
                 Toast.makeText(
                     context,
-                    "Belum ada laporan respon maupun log kegiatan yang tercatat.",
+                    "Belum ada laporan status data, respon server, maupun log kegiatan yang tercatat.",
                     Toast.LENGTH_SHORT
                 ).show()
             }

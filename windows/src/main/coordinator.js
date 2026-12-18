@@ -472,6 +472,11 @@ class AutomationCoordinator {
       let successCount = 0;
       let globalMaxCompleted = -1;
       let globalTotalRows = 0;
+      const succeededRowIds = new Set(
+        results
+          .filter((x) => x.res && x.res.outcome === 'success' && x.res.row)
+          .map((x) => x.res.row.id)
+      );
 
       for (const { assignment, res } of results) {
         const ok = res.outcome === 'success';
@@ -487,7 +492,7 @@ class AutomationCoordinator {
           } else {
             this.store.updateProfile(assignment.profile.id, { selectedCsvRowIndex: nextRow });
           }
-        } else if (res.outcome === 'failed' || res.outcome === 'closed') {
+        } else if ((res.outcome === 'failed' || res.outcome === 'closed') && !succeededRowIds.has(res.row.id)) {
           this.store.updateCsvRow(res.row.id, { status: 'FAILED' });
         }
 
