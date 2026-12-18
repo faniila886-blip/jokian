@@ -61,7 +61,7 @@ function buildReportContent(reports) {
 function buildActivityLogContent(logs, settings, totalRows) {
   const lines = [
     '================================================================================',
-    'LOG KEGIATAN DETAIL BOT - GFORM JOKI BY RICH (WA: 085155369470) [WINDOWS]',
+    'LOG KEGIATAN DETAIL BOT - GFORM JOKI BY RICH [WINDOWS]',
     `Waktu Generate : ${fmtDateTime(Date.now())}`,
     `Mode Spam      : ${settings.spamMode ? 'MODE NGENGKEL AKTIF' : 'MODE NGENGKEL NONAKTIF'}`,
     `Progress CSV   : ${Math.min(settings.currentCsvIndex || 0, totalRows)}/${totalRows} baris`,
@@ -121,7 +121,7 @@ function buildStatusDataContent(entries) {
   const gagalList = entries.filter((e) => !e.isSuccess);
   const lines = [
     '================================================================================',
-    'LAPORAN STATUS DATA (SUKSES & GAGAL) - GFORM JOKI BY RICH (WA: 085155369470)',
+    'LAPORAN STATUS DATA (SUKSES & GAGAL) - GFORM JOKI BY RICH',
     `Waktu Generate : ${fmtDateTime(Date.now())}`,
     `Total Data     : ${entries.length} (SUKSES: ${suksesList.length} | GAGAL: ${gagalList.length})`,
     '================================================================================',

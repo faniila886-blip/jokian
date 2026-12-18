@@ -154,6 +154,21 @@ interface ReportDao {
     @Query("SELECT * FROM api_reports ORDER BY id ASC")
     suspend fun getAllReportsOnce(): List<ApiReportEntity>
 
+    @Query("SELECT COUNT(*) FROM api_reports")
+    suspend fun getReportCount(): Int
+
+    @Query("SELECT COUNT(*) FROM api_reports WHERE outcome = 'SUKSES'")
+    suspend fun getSuccessReportCount(): Int
+
+    @Query("SELECT id FROM api_reports ORDER BY id ASC")
+    suspend fun getAllReportIds(): List<Long>
+
+    @Query("SELECT * FROM api_reports WHERE id IN (:ids) ORDER BY id ASC")
+    suspend fun getReportsByIds(ids: List<Long>): List<ApiReportEntity>
+
+    @Query("SELECT * FROM api_reports WHERE id = :id LIMIT 1")
+    suspend fun getReportById(id: Long): ApiReportEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReport(report: ApiReportEntity): Long
 
@@ -165,6 +180,12 @@ interface ReportDao {
 
     @Query("SELECT * FROM activity_logs ORDER BY id ASC")
     suspend fun getAllActivityLogsOnce(): List<ActivityLogEntity>
+
+    @Query("SELECT COUNT(*) FROM activity_logs")
+    suspend fun getActivityLogCount(): Int
+
+    @Query("SELECT * FROM activity_logs WHERE id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun getActivityLogsAfterId(afterId: Long, limit: Int): List<ActivityLogEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertActivityLog(entry: ActivityLogEntity): Long

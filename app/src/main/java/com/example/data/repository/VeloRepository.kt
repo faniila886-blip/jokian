@@ -215,11 +215,26 @@ class VeloRepository(
 
     suspend fun getAllReportsOnce(): List<ApiReportEntity> = reportDao.getAllReportsOnce()
 
+    suspend fun getReportCount(): Int = reportDao.getReportCount()
+
+    suspend fun getSuccessReportCount(): Int = reportDao.getSuccessReportCount()
+
+    suspend fun getAllReportIds(): List<Long> = reportDao.getAllReportIds()
+
+    suspend fun getReportsByIds(ids: List<Long>): List<ApiReportEntity> = reportDao.getReportsByIds(ids)
+
+    suspend fun getReportById(id: Long): ApiReportEntity? = reportDao.getReportById(id)
+
     suspend fun insertActivityLog(tag: String, message: String) =
         reportDao.insertActivityLog(ActivityLogEntity(tag = tag, message = message))
 
     suspend fun getAllActivityLogsOnce(): List<ActivityLogEntity> =
         reportDao.getAllActivityLogsOnce()
+
+    suspend fun getActivityLogCount(): Int = reportDao.getActivityLogCount()
+
+    suspend fun getActivityLogsAfterId(afterId: Long, limit: Int): List<ActivityLogEntity> =
+        reportDao.getActivityLogsAfterId(afterId, limit)
 
     suspend fun clearAllReportsAndLogs() {
         reportDao.clearReports()

@@ -96,6 +96,7 @@ import com.example.engine.AutomationCoordinator
 import com.example.engine.BotMoodState
 import com.example.engine.ConsoleLine
 import com.example.engine.ProfileRunState
+import com.example.engine.ReportExportResult
 import com.example.engine.ReportExporter
 import com.example.engine.RunPhase
 import com.example.ui.theme.AmberGold
@@ -110,7 +111,10 @@ import com.example.ui.theme.TerminalCard
 import com.example.ui.theme.TerminalPanel
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ImGuiFloatingHud(
@@ -523,22 +527,28 @@ fun ImGuiFloatingHud(
                         lines = consoleLines,
                         onClear = { coordinator.clearConsoleDisplayOnly() },
                         onExportReports = {
+                            val appContext = context.applicationContext
                             scope.launch {
-                                val reports = coordinator.repository.getAllReportsOnce()
-                                val logs = coordinator.repository.getAllActivityLogsOnce()
-                                val datasets = coordinator.repository.getCsvDatasetsOnce()
-                                val rows = coordinator.repository.getCsvRowsOnce()
-                                val ok = ReportExporter.exportAndShareBothFiles(
-                                    context = context,
-                                    reports = reports,
-                                    activityLogs = logs,
-                                    settings = settings,
-                                    totalRows = rows.size,
-                                    csvDatasets = datasets,
-                                    csvRows = rows
-                                )
-                                if (!ok) {
-                                    Toast.makeText(context, "Belum ada laporan tercatat.", Toast.LENGTH_SHORT).show()
+                                val message = try {
+                                    when (val result = ReportExporter.exportAndShareReports(context, coordinator.repository, settings)) {
+                                        ReportExportResult.Busy -> "Sedang menyiapkan laporan..."
+                                        ReportExportResult.Empty -> "Belum ada laporan tercatat."
+                                        is ReportExportResult.Success -> {
+                                            if (result.savedToDownloadsCount > 0 && result.savedLocation != null) {
+                                                "${result.savedToDownloadsCount} file disimpan ke ${result.savedLocation}"
+                                            } else {
+                                                "Menyiapkan ${result.fileCount} file laporan."
+                                            }
+                                        }
+                                        is ReportExportResult.Error -> "Gagal unduh laporan: ${result.message}"
+                                    }
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    "Gagal unduh laporan: ${t.message ?: "terjadi kesalahan"}"
+                                }
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
                                 }
                             }
                         }

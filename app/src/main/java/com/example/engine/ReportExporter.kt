@@ -1,18 +1,33 @@
 package com.example.engine
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Log
 import androidx.core.content.FileProvider
-import com.example.data.model.ActivityLogEntity
 import com.example.data.model.ApiReportEntity
 import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import com.example.data.repository.AppSettings
+import com.example.data.repository.VeloRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.BufferedWriter
 import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStreamWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class DataStatusEntry(
     val rowId: Long,
@@ -24,11 +39,28 @@ data class DataStatusEntry(
     val statusLabel: String get() = if (isSuccess) "SUKSES" else "GAGAL"
 }
 
+sealed class ReportExportResult {
+    data object Empty : ReportExportResult()
+    data object Busy : ReportExportResult()
+    data class Success(
+        val fileCount: Int,
+        val savedToDownloadsCount: Int,
+        val savedLocation: String?,
+        val shareLaunched: Boolean
+    ) : ReportExportResult()
+
+    data class Error(val message: String) : ReportExportResult()
+}
+
 object ReportExporter {
 
-    private val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-    private val msFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
-    private val fileStampFmt = SimpleDateFormat("yyyy-MM-dd'T'HH-mm-ss", Locale.US)
+    private const val TAG = "ReportExporter"
+    private const val DOWNLOAD_SUBDIR = "GFormJoki"
+    private const val REPORT_CHUNK_SIZE = 10
+    private const val LOG_PAGE_SIZE = 500
+    private const val CACHE_TTL_MS = 30 * 60 * 1000L
+
+    private val isExporting = AtomicBoolean(false)
 
     fun buildStatusEntries(
         csvDatasets: List<CsvDatasetEntity>,
@@ -62,158 +94,371 @@ object ReportExporter {
             }
     }
 
-    fun exportAndShareBothFiles(
+    suspend fun exportAndShareReports(
         context: Context,
-        reports: List<ApiReportEntity>,
-        activityLogs: List<ActivityLogEntity>,
-        settings: AppSettings,
-        totalRows: Int,
-        csvDatasets: List<CsvDatasetEntity> = emptyList(),
-        csvRows: List<CsvRowEntity> = emptyList()
-    ): Boolean {
-        val statusEntries = buildStatusEntries(csvDatasets, csvRows)
-        if (reports.isEmpty() && activityLogs.isEmpty() && statusEntries.isEmpty()) return false
+        repository: VeloRepository,
+        settings: AppSettings
+    ): ReportExportResult {
+        if (!isExporting.compareAndSet(false, true)) {
+            return ReportExportResult.Busy
+        }
+        val appContext = context.applicationContext
+        return try {
+            val generated = withContext(Dispatchers.IO) {
+                val datasets = repository.getCsvDatasetsOnce()
+                val rows = repository.getCsvRowsOnce()
+                val statusEntries = buildStatusEntries(datasets, rows)
+                val reportCount = runCatching { repository.getReportCount() }.getOrDefault(0)
+                val logCount = runCatching { repository.getActivityLogCount() }.getOrDefault(0)
 
-        val dir = File(context.cacheDir, "reports").apply { mkdirs() }
-        val stamp = fileStampFmt.format(Date())
-        val uris = ArrayList<Uri>()
+                if (statusEntries.isEmpty() && reportCount <= 0 && logCount <= 0) {
+                    return@withContext null
+                }
 
-        if (statusEntries.isNotEmpty()) {
-            val statusFile = File(dir, "laporan_status_data_$stamp.txt")
-            statusFile.writeText(buildStatusDataFileContent(statusEntries))
-            uris.add(
-                FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    statusFile
+                val dir = File(appContext.cacheDir, "reports").apply { mkdirs() }
+                pruneOldCacheFiles(dir)
+
+                val now = Date()
+                val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                val msFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+                val stamp = SimpleDateFormat("yyyy-MM-dd'T'HH-mm-ss", Locale.US).format(now)
+                val generatedAt = timeFmt.format(now)
+
+                val files = mutableListOf<File>()
+
+                if (statusEntries.isNotEmpty()) {
+                    val statusFile = File(dir, "laporan_status_data_$stamp.txt")
+                    writeStatusDataFile(statusFile, statusEntries, generatedAt)
+                    files.add(statusFile)
+                }
+
+                if (reportCount > 0) {
+                    val reportFile = File(dir, "laporan_respon_server_$stamp.txt")
+                    writeReportFileStreaming(reportFile, repository, reportCount, generatedAt, timeFmt)
+                    files.add(reportFile)
+                }
+
+                if (logCount > 0) {
+                    val logFile = File(dir, "log_kegiatan_bot_$stamp.txt")
+                    writeActivityLogFileStreaming(logFile, repository, logCount, settings, rows.size, generatedAt, msFmt)
+                    files.add(logFile)
+                }
+
+                var savedCount = 0
+                var savedLocation: String? = null
+                for (file in files) {
+                    val loc = saveCopyToDownloads(appContext, file)
+                    if (loc != null) {
+                        savedCount++
+                        if (savedLocation == null) savedLocation = loc
+                    }
+                }
+
+                GeneratedBatch(files = files, savedCount = savedCount, savedLocation = savedLocation)
+            } ?: return ReportExportResult.Empty
+
+            val shareLaunched = withContext(Dispatchers.Main) {
+                launchShareChooser(context, appContext, generated.files)
+            }
+
+            if (generated.savedCount == 0 && !shareLaunched) {
+                ReportExportResult.Error("Gagal menyimpan atau membuka menu bagikan laporan.")
+            } else {
+                ReportExportResult.Success(
+                    fileCount = generated.files.size,
+                    savedToDownloadsCount = generated.savedCount,
+                    savedLocation = generated.savedLocation,
+                    shareLaunched = shareLaunched
                 )
-            )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e(TAG, "Gagal mengekspor laporan", t)
+            ReportExportResult.Error(t.message?.takeIf { it.isNotBlank() } ?: "Terjadi kesalahan saat mengekspor laporan.")
+        } finally {
+            isExporting.set(false)
         }
-
-        if (reports.isNotEmpty()) {
-            val reportFile = File(dir, "laporan_respon_server_$stamp.txt")
-            reportFile.writeText(buildReportFileContent(reports))
-            uris.add(
-                FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    reportFile
-                )
-            )
-        }
-
-        if (activityLogs.isNotEmpty()) {
-            val logFile = File(dir, "log_kegiatan_bot_$stamp.txt")
-            logFile.writeText(buildActivityLogFileContent(activityLogs, settings, totalRows))
-            uris.add(
-                FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    logFile
-                )
-            )
-        }
-
-        if (uris.isEmpty()) return false
-
-        val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-            type = "text/plain"
-            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        val chooser = Intent.createChooser(shareIntent, "Simpan / Bagikan Laporan (${uris.size} File)")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(chooser)
-        return true
     }
 
-    private fun buildStatusDataFileContent(entries: List<DataStatusEntry>): String {
+    private data class GeneratedBatch(
+        val files: List<File>,
+        val savedCount: Int,
+        val savedLocation: String?
+    )
+
+    private fun pruneOldCacheFiles(dir: File) {
+        val cutoff = System.currentTimeMillis() - CACHE_TTL_MS
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile && file.lastModified() < cutoff) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    private fun writeStatusDataFile(
+        file: File,
+        entries: List<DataStatusEntry>,
+        generatedAt: String
+    ) {
         val suksesList = entries.filter { it.isSuccess }
         val gagalList = entries.filter { !it.isSuccess }
-        val sb = StringBuilder()
-        sb.appendLine("================================================================================")
-        sb.appendLine("LAPORAN STATUS DATA (SUKSES & GAGAL) - GFORM JOKI BY RICH (WA: 085155369470)")
-        sb.appendLine("Waktu Generate : ${timeFmt.format(Date())}")
-        sb.appendLine("Total Data     : ${entries.size} (SUKSES: ${suksesList.size} | GAGAL: ${gagalList.size})")
-        sb.appendLine("================================================================================\n")
+        BufferedWriter(OutputStreamWriter(FileOutputStream(file), Charsets.UTF_8)).use { w ->
+            w.writeLine("================================================================================")
+            w.writeLine("LAPORAN STATUS DATA (SUKSES & GAGAL) - GFORM JOKI BY RICH")
+            w.writeLine("Waktu Generate : $generatedAt")
+            w.writeLine("Total Data     : ${entries.size} (SUKSES: ${suksesList.size} | GAGAL: ${gagalList.size})")
+            w.writeLine("================================================================================")
+            w.newLine()
 
-        sb.appendLine("--- SUKSES (${suksesList.size}) ---")
-        if (suksesList.isEmpty()) {
-            sb.appendLine("(tidak ada data)\n")
-        } else {
-            suksesList.forEachIndexed { idx, item ->
-                sb.appendLine("${idx + 1}. NAMA CSV     : ${item.csvName}")
-                sb.appendLine("   NAMA         : ${item.nama}")
-                sb.appendLine("   NO KENDARAAN : ${item.nomor}")
-                sb.appendLine("   STATUS       : ${item.statusLabel}")
-                sb.appendLine()
+            w.writeLine("--- SUKSES (${suksesList.size}) ---")
+            if (suksesList.isEmpty()) {
+                w.writeLine("(tidak ada data)")
+                w.newLine()
+            } else {
+                suksesList.forEachIndexed { idx, item ->
+                    w.writeLine("${idx + 1}. NAMA CSV     : ${item.csvName}")
+                    w.writeLine("   NAMA         : ${item.nama}")
+                    w.writeLine("   NO KENDARAAN : ${item.nomor}")
+                    w.writeLine("   STATUS       : ${item.statusLabel}")
+                    w.newLine()
+                }
+            }
+
+            w.writeLine("--- GAGAL (${gagalList.size}) ---")
+            if (gagalList.isEmpty()) {
+                w.writeLine("(tidak ada data)")
+                w.newLine()
+            } else {
+                gagalList.forEachIndexed { idx, item ->
+                    w.writeLine("${idx + 1}. NAMA CSV     : ${item.csvName}")
+                    w.writeLine("   NAMA         : ${item.nama}")
+                    w.writeLine("   NO KENDARAAN : ${item.nomor}")
+                    w.writeLine("   STATUS       : ${item.statusLabel}")
+                    w.newLine()
+                }
             }
         }
-
-        sb.appendLine("--- GAGAL (${gagalList.size}) ---")
-        if (gagalList.isEmpty()) {
-            sb.appendLine("(tidak ada data)\n")
-        } else {
-            gagalList.forEachIndexed { idx, item ->
-                sb.appendLine("${idx + 1}. NAMA CSV     : ${item.csvName}")
-                sb.appendLine("   NAMA         : ${item.nama}")
-                sb.appendLine("   NO KENDARAAN : ${item.nomor}")
-                sb.appendLine("   STATUS       : ${item.statusLabel}")
-                sb.appendLine()
-            }
-        }
-        return sb.toString()
     }
 
-    private fun buildReportFileContent(reports: List<ApiReportEntity>): String {
-        val okCount = reports.count { it.outcome == "SUKSES" }
-        val sb = StringBuilder()
-        sb.appendLine("================================================================================")
-        sb.appendLine("LAPORAN SEMUA RESPON SERVER (SUKSES & GAGAL) - GFORM JOKI BY RICH")
-        sb.appendLine("Waktu Generate : ${timeFmt.format(Date())}")
-        sb.appendLine("Total Respon   : ${reports.size} (SUKSES: $okCount | GAGAL/NON-SUKSES: ${reports.size - okCount})")
-        sb.appendLine("================================================================================\n")
+    private suspend fun writeReportFileStreaming(
+        file: File,
+        repository: VeloRepository,
+        totalCount: Int,
+        generatedAt: String,
+        timeFmt: SimpleDateFormat
+    ) {
+        val okCount = runCatching { repository.getSuccessReportCount() }.getOrDefault(0)
+        val allIds = runCatching { repository.getAllReportIds() }.getOrDefault(emptyList())
+        BufferedWriter(OutputStreamWriter(FileOutputStream(file), Charsets.UTF_8)).use { w ->
+            w.writeLine("================================================================================")
+            w.writeLine("LAPORAN SEMUA RESPON SERVER (SUKSES & GAGAL) - GFORM JOKI BY RICH")
+            w.writeLine("Waktu Generate : $generatedAt")
+            w.writeLine("Total Respon   : $totalCount (SUKSES: $okCount | GAGAL/NON-SUKSES: ${(totalCount - okCount).coerceAtLeast(0)})")
+            w.writeLine("================================================================================")
+            w.newLine()
 
-        reports.forEachIndexed { idx, e ->
-            val dur = e.durationMs?.let { " | Durasi: $it ms" }.orEmpty()
-            sb.appendLine("--------------------------------------------------------------------------------")
-            sb.appendLine("#${idx + 1} [${e.outcome}] | Profile: ${e.profileName} | Baris CSV: ${e.rowNumber}/${e.totalRows} | Waktu: ${timeFmt.format(Date(e.timestamp))}$dur")
-            sb.appendLine("Data CSV     : EMAIL=${e.email} | NAMA=${e.nama} | NOMOR=${e.nomor}")
-            sb.appendLine("Tahap        : ${e.phase} (Percobaan ${e.attempt}/${e.maxAttempts})")
-            sb.appendLine("Request URL  : ${e.requestUrl}")
-            sb.appendLine("Final URL    : ${e.finalUrl}")
-            sb.appendLine("Respon Status: HTTP ${e.statusCode} ${e.statusText}".trim())
-            sb.appendLine("Klasifikasi  : ${e.kind}")
-            sb.appendLine("Detail       : ${e.detail.ifBlank { "-" }}")
-            if (e.sentKeys.isNotBlank()) {
-                sb.appendLine("Payload Keys : tok=${e.hasTok} tag=${e.hasTag} [${e.sentKeys}]")
+            var index = 0
+            for (chunk in allIds.chunked(REPORT_CHUNK_SIZE)) {
+                val batch = try {
+                    repository.getReportsByIds(chunk)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Gagal baca batch laporan, fallback per ID", t)
+                    null
+                }
+                if (batch != null) {
+                    for (entry in batch) {
+                        index++
+                        writeSingleReport(w, index, entry, timeFmt)
+                    }
+                } else {
+                    for (id in chunk) {
+                        index++
+                        val single = try {
+                            repository.getReportById(id)
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Baris laporan #$id dilewati (terlalu besar / rusak)", t)
+                            null
+                        }
+                        if (single != null) {
+                            writeSingleReport(w, index, single, timeFmt)
+                        } else {
+                            w.writeLine("--------------------------------------------------------------------------------")
+                            w.writeLine("#$index [DILEWATI] | ID=$id | Response body melebihi batas pembacaan SQLite.")
+                            w.writeLine("--- AKHIR #$index ---")
+                            w.newLine()
+                        }
+                    }
+                }
             }
-            sb.appendLine("--- RESPONSE HEADERS ---")
-            sb.appendLine(e.responseHeaders.ifBlank { "(kosong)" })
-            sb.appendLine("--- RESPONSE BODY LENGKAP (${e.responseBody.length} chars) ---")
-            sb.appendLine(e.responseBody.ifBlank { "(response body kosong)" })
-            sb.appendLine("--- AKHIR #${idx + 1} ---\n")
         }
-        return sb.toString()
     }
 
-    private fun buildActivityLogFileContent(
-        logs: List<ActivityLogEntity>,
+    private fun writeSingleReport(
+        w: BufferedWriter,
+        index: Int,
+        e: ApiReportEntity,
+        timeFmt: SimpleDateFormat
+    ) {
+        val dur = e.durationMs?.let { " | Durasi: $it ms" }.orEmpty()
+        w.writeLine("--------------------------------------------------------------------------------")
+        w.writeLine("#$index [${e.outcome}] | Profile: ${e.profileName} | Baris CSV: ${e.rowNumber}/${e.totalRows} | Waktu: ${timeFmt.format(Date(e.timestamp))}$dur")
+        w.writeLine("Data CSV     : EMAIL=${e.email} | NAMA=${e.nama} | NOMOR=${e.nomor}")
+        w.writeLine("Tahap        : ${e.phase} (Percobaan ${e.attempt}/${e.maxAttempts})")
+        w.writeLine("Request URL  : ${e.requestUrl}")
+        w.writeLine("Final URL    : ${e.finalUrl}")
+        w.writeLine("Respon Status: HTTP ${e.statusCode} ${e.statusText}".trim())
+        w.writeLine("Klasifikasi  : ${e.kind}")
+        w.writeLine("Detail       : ${e.detail.ifBlank { "-" }}")
+        if (e.sentKeys.isNotBlank()) {
+            w.writeLine("Payload Keys : tok=${e.hasTok} tag=${e.hasTag} [${e.sentKeys}]")
+        }
+        w.writeLine("--- RESPONSE HEADERS ---")
+        w.writeLine(e.responseHeaders.ifBlank { "(kosong)" })
+        w.writeLine("--- RESPONSE BODY LENGKAP (${e.responseBody.length} chars) ---")
+        w.writeLine(e.responseBody.ifBlank { "(response body kosong)" })
+        w.writeLine("--- AKHIR #$index ---")
+        w.newLine()
+    }
+
+    private suspend fun writeActivityLogFileStreaming(
+        file: File,
+        repository: VeloRepository,
+        totalLogs: Int,
         settings: AppSettings,
-        totalRows: Int
-    ): String {
-        val sb = StringBuilder()
-        sb.appendLine("================================================================================")
-        sb.appendLine("LOG KEGIATAN DETAIL BOT - GFORM JOKI BY RICH (WA: 085155369470)")
-        sb.appendLine("Waktu Generate : ${timeFmt.format(Date())}")
-        sb.appendLine("Mode Spam      : ${if (settings.spamMode) "MODE NGENGKEL AKTIF" else "MODE NGENGKEL NONAKTIF"}")
-        sb.appendLine("Progress CSV   : ${settings.currentCsvIndex.coerceAtMost(totalRows)}/$totalRows baris")
-        sb.appendLine("Total Entri Log: ${logs.size} baris aktivitas")
-        sb.appendLine("================================================================================\n")
+        totalRows: Int,
+        generatedAt: String,
+        msFmt: SimpleDateFormat
+    ) {
+        BufferedWriter(OutputStreamWriter(FileOutputStream(file), Charsets.UTF_8)).use { w ->
+            w.writeLine("================================================================================")
+            w.writeLine("LOG KEGIATAN DETAIL BOT - GFORM JOKI BY RICH")
+            w.writeLine("Waktu Generate : $generatedAt")
+            w.writeLine("Mode Spam      : ${if (settings.spamMode) "MODE NGENGKEL AKTIF" else "MODE NGENGKEL NONAKTIF"}")
+            w.writeLine("Progress CSV   : ${settings.currentCsvIndex.coerceAtMost(totalRows)}/$totalRows baris")
+            w.writeLine("Total Entri Log: $totalLogs baris aktivitas")
+            w.writeLine("================================================================================")
+            w.newLine()
 
-        logs.forEach { entry ->
-            sb.appendLine("[${msFmt.format(Date(entry.timestamp))}] [${entry.tag}] ${entry.message}")
+            var afterId = 0L
+            while (true) {
+                val page = repository.getActivityLogsAfterId(afterId, LOG_PAGE_SIZE)
+                if (page.isEmpty()) break
+                for (entry in page) {
+                    w.writeLine("[${msFmt.format(Date(entry.timestamp))}] [${entry.tag}] ${entry.message}")
+                    if (entry.id > afterId) afterId = entry.id
+                }
+                if (page.size < LOG_PAGE_SIZE) break
+            }
         }
-        return sb.toString()
+    }
+
+    private fun saveCopyToDownloads(appContext: Context, sourceFile: File): String? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, sourceFile.name)
+                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$DOWNLOAD_SUBDIR")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = appContext.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+                try {
+                    resolver.openOutputStream(uri, "w")?.use { out ->
+                        sourceFile.inputStream().use { input -> input.copyTo(out) }
+                    } ?: run {
+                        runCatching { resolver.delete(uri, null, null) }
+                        return null
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    "Download/$DOWNLOAD_SUBDIR"
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    Log.w(TAG, "Gagal menulis ke MediaStore Downloads: ${sourceFile.name}", t)
+                    null
+                }
+            } else {
+                val extBase = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return null
+                val outDir = File(extBase, DOWNLOAD_SUBDIR).apply { mkdirs() }
+                val dest = File(outDir, sourceFile.name)
+                sourceFile.inputStream().use { input ->
+                    dest.outputStream().use { out -> input.copyTo(out) }
+                }
+                "Android/data/${appContext.packageName}/files/Download/$DOWNLOAD_SUBDIR"
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Gagal menyimpan salinan laporan: ${sourceFile.name}", t)
+            null
+        }
+    }
+
+    private fun launchShareChooser(
+        context: Context,
+        appContext: Context,
+        files: List<File>
+    ): Boolean {
+        if (files.isEmpty()) return false
+        return try {
+            val authority = "${appContext.packageName}.fileprovider"
+            val uris = ArrayList<Uri>(files.size)
+            for (file in files) {
+                uris.add(FileProvider.getUriForFile(appContext, authority, file))
+            }
+
+            val clipData = ClipData.newUri(appContext.contentResolver, "Laporan GForm Joki", uris[0]).apply {
+                for (i in 1 until uris.size) {
+                    addItem(ClipData.Item(uris[i]))
+                }
+            }
+
+            val shareIntent = if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                }
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "text/plain"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                }
+            }.apply {
+                this.clipData = clipData
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+
+            val chooser = Intent.createChooser(shareIntent, "Simpan / Bagikan Laporan (${uris.size} File)").apply {
+                this.clipData = clipData
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+
+            val activity = findActivity(context)
+            if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+                activity.startActivity(chooser)
+            } else {
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                appContext.startActivity(chooser)
+            }
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Gagal membuka menu bagikan laporan", t)
+            false
+        }
+    }
+
+    private fun findActivity(context: Context): Activity? {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return null
+    }
+
+    private fun BufferedWriter.writeLine(text: String) {
+        write(text)
+        newLine()
     }
 }

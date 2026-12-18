@@ -26,9 +26,11 @@ import com.example.engine.ProfileRunState
 import com.example.engine.ProfileWebViewHelper
 import com.example.engine.RemoteCsvInspectResult
 import com.example.engine.RemoteCsvItem
+import com.example.engine.ReportExportResult
 import com.example.engine.ReportExporter
 import com.example.service.ImGuiOverlayService
 import com.example.service.PermissionHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -815,26 +817,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // Reports & Logs
     fun exportTwoReportFiles(context: Context) {
+        val appContext = context.applicationContext
         viewModelScope.launch {
-            val reports = repository.getAllReportsOnce()
-            val logs = repository.getAllActivityLogsOnce()
-            val datasets = repository.getCsvDatasetsOnce()
-            val rows = repository.getCsvRowsOnce()
-            val ok = ReportExporter.exportAndShareBothFiles(
-                context = context,
-                reports = reports,
-                activityLogs = logs,
-                settings = settings.value,
-                totalRows = rows.size,
-                csvDatasets = datasets,
-                csvRows = rows
-            )
-            if (!ok) {
-                Toast.makeText(
-                    context,
-                    "Belum ada laporan status data, respon server, maupun log kegiatan yang tercatat.",
-                    Toast.LENGTH_SHORT
-                ).show()
+            val message = try {
+                when (val result = ReportExporter.exportAndShareReports(context, repository, settings.value)) {
+                    ReportExportResult.Busy -> "Sedang menyiapkan file laporan..."
+                    ReportExportResult.Empty ->
+                        "Belum ada laporan status data, respon server, maupun log kegiatan yang tercatat."
+                    is ReportExportResult.Success -> {
+                        if (result.savedToDownloadsCount > 0 && result.savedLocation != null) {
+                            "${result.savedToDownloadsCount} file disimpan ke ${result.savedLocation}"
+                        } else {
+                            "Menyiapkan ${result.fileCount} file laporan untuk dibagikan."
+                        }
+                    }
+                    is ReportExportResult.Error -> "Gagal unduh laporan: ${result.message}"
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                "Gagal unduh laporan: ${t.message ?: "terjadi kesalahan"}"
+            }
+            withContext(Dispatchers.Main) {
+                Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
             }
         }
     }

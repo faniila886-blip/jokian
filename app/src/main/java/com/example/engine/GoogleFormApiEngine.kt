@@ -1339,6 +1339,11 @@ class GoogleFormApiEngine(
         responseHeaders: String,
         responseBody: String
     ) {
+        val safeBody = if (responseBody.length > 120_000) {
+            responseBody.take(120_000) + "\n...[dipotong, total ${responseBody.length} chars]"
+        } else {
+            responseBody
+        }
         repository.insertReport(
             ApiReportEntity(
                 profileId = profile.id,
@@ -1363,7 +1368,7 @@ class GoogleFormApiEngine(
                 hasTag = hasTag,
                 sentKeys = sentKeys.joinToString(", "),
                 responseHeaders = responseHeaders,
-                responseBody = responseBody
+                responseBody = safeBody
             )
         )
     }
