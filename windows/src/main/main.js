@@ -32,6 +32,16 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('enable-features', 'WaylandWindowDecorations');
+  if (typeof app.setDesktopName === 'function') {
+    try {
+      app.setDesktopName('gform-joki.desktop');
+    } catch {
+      // ignore
+    }
+  }
+}
 
 const WA_WEB_PARTITION = 'persist:wa_web_session';
 const WA_WEB_URL = 'https://web.whatsapp.com/';
@@ -108,20 +118,25 @@ function showMainWindow() {
 
 function createTray() {
   if (tray) return;
-  const trayImg = appIcon && !appIcon.isEmpty() ? appIcon.resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
-  tray = new Tray(trayImg);
-  tray.setToolTip('GForm Joki by Rich (WA: 085155369470)');
-  const ctxMenu = Menu.buildFromTemplate([
-    { label: 'Buka Dashboard GForm Joki', click: () => showMainWindow() },
-    { label: 'Toggle Popup ImGui HUD', click: () => toggleOverlayWindow() },
-    { type: 'separator' },
-    { label: 'Mulai Watcher', click: () => coordinator?.startWatcher() },
-    { label: 'Stop Watcher', click: () => coordinator?.stopWatcher() },
-    { type: 'separator' },
-    { label: 'Keluar Aplikasi', click: () => quitApplication() }
-  ]);
-  tray.setContextMenu(ctxMenu);
-  tray.on('click', () => showMainWindow());
+  try {
+    const trayImg = appIcon && !appIcon.isEmpty() ? appIcon.resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
+    tray = new Tray(trayImg);
+    tray.setToolTip('GForm Joki by Rich (WA: 085155369470)');
+    const ctxMenu = Menu.buildFromTemplate([
+      { label: 'Buka Dashboard GForm Joki', click: () => showMainWindow() },
+      { label: 'Toggle Popup ImGui HUD', click: () => toggleOverlayWindow() },
+      { type: 'separator' },
+      { label: 'Mulai Watcher', click: () => coordinator?.startWatcher() },
+      { label: 'Stop Watcher', click: () => coordinator?.stopWatcher() },
+      { type: 'separator' },
+      { label: 'Keluar Aplikasi', click: () => quitApplication() }
+    ]);
+    tray.setContextMenu(ctxMenu);
+    tray.on('click', () => showMainWindow());
+  } catch (err) {
+    tray = null;
+    coordinator?.appendLog('WARN', `System Tray tidak tersedia di desktop ini: ${err.message || err}`);
+  }
 }
 
 function createMainWindow() {
@@ -206,7 +221,7 @@ function createMainWindow() {
   });
 
   mainWindow.on('minimize', (ev) => {
-    if (store?.getSettings().minimizeToTray) {
+    if (tray && store?.getSettings().minimizeToTray) {
       ev.preventDefault();
       mainWindow.hide();
       coordinator?.appendLog('INFO', 'Dashboard diminimize ke System Tray. WA Web & Popup ImGui tetap aktif memantau.');
@@ -214,7 +229,7 @@ function createMainWindow() {
   });
 
   mainWindow.on('close', (ev) => {
-    if (!isQuitting && store?.getSettings().minimizeToTray) {
+    if (!isQuitting && tray && store?.getSettings().minimizeToTray) {
       ev.preventDefault();
       mainWindow.hide();
       coordinator?.appendLog('INFO', 'Dashboard disembunyikan ke System Tray. Klik ikon tray atau KELUAR untuk menutup penuh.');
@@ -267,8 +282,12 @@ function createOverlayWindow() {
     }
   });
 
-  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
-  overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  try {
+    overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+    overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  } catch {
+    // Some Linux Wayland compositors restrict workspace/layer pinning
+  }
   overlayWindow.webContents.setBackgroundThrottling(false);
 
   overlayWindow.once('ready-to-show', () => {

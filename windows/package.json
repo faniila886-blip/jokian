@@ -1,14 +1,21 @@
 {
   "name": "gform-joki-windows",
   "version": "1.0.0",
-  "description": "GForm Joki by Rich (WA: 085155369470) - Multi-Profile Google Form Auto-Submitter dengan WA Web & Floating HUD untuk Windows",
-  "author": "Rich (WA: 085155369470)",
+  "description": "GForm Joki by Rich (WA: 085155369470) - Multi-Profile Google Form Auto-Submitter dengan WA Web & Floating HUD untuk Windows & Linux (Debian/Fedora)",
+  "homepage": "https://github.com/rich/gform-joki",
+  "author": {
+    "name": "Rich (WA: 085155369470)",
+    "email": "rich@gformjoki.local"
+  },
   "main": "src/main/main.js",
   "scripts": {
     "icon": "node scripts/make-icon.js",
     "start": "node scripts/make-icon.js && electron .",
     "build:win": "node scripts/make-icon.js && electron-builder --win nsis portable --x64 --publish never",
-    "build:portable": "node scripts/make-icon.js && electron-builder --win portable --x64 --publish never"
+    "build:portable": "node scripts/make-icon.js && electron-builder --win portable --x64 --publish never",
+    "build:linux": "node scripts/make-icon.js && electron-builder --linux deb rpm AppImage --x64 --publish never",
+    "build:deb": "node scripts/make-icon.js && electron-builder --linux deb --x64 --publish never",
+    "build:rpm": "node scripts/make-icon.js && electron-builder --linux rpm --x64 --publish never"
   },
   "dependencies": {
     "cheerio": "1.0.0"
@@ -56,6 +63,45 @@
     },
     "portable": {
       "artifactName": "GForm-Joki-Portable-${version}-x64.${ext}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "deb",
+          "arch": ["x64"]
+        },
+        {
+          "target": "rpm",
+          "arch": ["x64"]
+        },
+        {
+          "target": "AppImage",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "Utility",
+      "executableName": "gform-joki",
+      "maintainer": "Rich <rich@gformjoki.local>",
+      "vendor": "Rich",
+      "synopsis": "GForm Joki multi-profile Google Form auto-submitter dengan WA Web & Floating HUD",
+      "desktop": {
+        "Name": "GForm Joki",
+        "Comment": "Multi-Profile Google Form Auto-Submitter dengan WA Web & Floating HUD",
+        "Categories": "Utility;Network;",
+        "StartupWMClass": "gform-joki"
+      }
+    },
+    "deb": {
+      "packageName": "gform-joki",
+      "artifactName": "GForm-Joki-Debian-${version}-x64.${ext}"
+    },
+    "rpm": {
+      "packageName": "gform-joki",
+      "artifactName": "GForm-Joki-Fedora-${version}-x64.${ext}"
+    },
+    "appImage": {
+      "artifactName": "GForm-Joki-Linux-${version}-x64.${ext}"
     }
   }
 }

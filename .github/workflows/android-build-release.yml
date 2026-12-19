@@ -1,4 +1,4 @@
-name: Build & Release Android APK + Windows EXE
+name: Build & Release Android APK + Windows EXE + Linux (DEB/RPM)
 
 on:
   push:
@@ -184,9 +184,67 @@ jobs:
           path: windows/dist/*.exe
           if-no-files-found: error
 
+  build-linux:
+    name: Build Linux (Debian DEB, Fedora RPM, AppImage)
+    needs: prepare
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install RPM packaging dependency
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm
+
+      - name: Set package version
+        working-directory: windows
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          npm version "$APP_VERSION" --no-git-tag-version --allow-same-version
+
+      - name: Install dependencies
+        working-directory: windows
+        shell: bash
+        run: |
+          npm install --no-audit --no-fund
+
+      - name: Build Linux packages (DEB, RPM, AppImage)
+        working-directory: windows
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm run build:linux
+
+      - name: List built Linux files
+        working-directory: windows
+        shell: bash
+        run: |
+          ls -lh dist/*.deb dist/*.rpm dist/*.AppImage
+
+      - name: Upload Linux Packages Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GForm-Joki-linux-packages
+          path: |
+            windows/dist/*.deb
+            windows/dist/*.rpm
+            windows/dist/*.AppImage
+          if-no-files-found: error
+
   publish-release:
-    name: Publish Combined GitHub Release (APK + EXE)
-    needs: [prepare, build-apk, build-windows]
+    name: Publish Combined GitHub Release (APK + EXE + DEB/RPM)
+    needs: [prepare, build-apk, build-windows, build-linux]
     runs-on: ubuntu-latest
 
     steps:
@@ -202,17 +260,23 @@ jobs:
           name: GForm-Joki-windows-exes
           path: release-assets
 
+      - name: Download Linux Packages Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: GForm-Joki-linux-packages
+          path: release-assets
+
       - name: List Combined Release Assets
         shell: bash
         run: ls -lh release-assets/
 
-      - name: Create GitHub Release & Attach APK + EXE
+      - name: Create GitHub Release & Attach APK + EXE + Linux Packages
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
-          name: GForm Joki ${{ needs.prepare.outputs.tag }} (Android & Windows)
+          name: GForm Joki ${{ needs.prepare.outputs.tag }} (Android, Windows & Linux)
           body: |
-            Build otomatis **GForm Joki** by Rich (WA: 085155369470) — **Android APK & Windows EXE**.
+            Build otomatis **GForm Joki** by Rich (WA: 085155369470) — **Android APK, Windows EXE, dan Linux (Debian, Fedora & AppImage)**.
 
             ### Android
             - **`GForm-Joki-*-debug.apk`**: APK siap pasang/update (signature & `applicationId` konsisten dengan versi sebelumnya).
@@ -220,6 +284,11 @@ jobs:
             ### Windows (64-bit)
             - **`GForm-Joki-Setup-*-x64.exe`**: Installer standar Windows (membuat shortcut Desktop & Start Menu).
             - **`GForm-Joki-Portable-*-x64.exe`**: Versi portabel, langsung dijalankan tanpa instalasi.
+
+            ### Linux (64-bit)
+            - **`GForm-Joki-Debian-*-x64.deb`**: Paket Debian / Ubuntu / Linux Mint (`sudo apt install ./GForm-Joki-Debian-*.deb`).
+            - **`GForm-Joki-Fedora-*-x64.rpm`**: Paket Fedora / RHEL / openSUSE (`sudo dnf install ./GForm-Joki-Fedora-*.rpm`).
+            - **`GForm-Joki-Linux-*-x64.AppImage`**: Universal Linux portabel (`chmod +x` lalu jalankan).
           files: release-assets/*
           generate_release_notes: true
           draft: false
