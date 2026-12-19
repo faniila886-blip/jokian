@@ -13,9 +13,9 @@
     "start": "node scripts/make-icon.js && electron .",
     "build:win": "node scripts/make-icon.js && electron-builder --win nsis portable --x64 --publish never",
     "build:portable": "node scripts/make-icon.js && electron-builder --win portable --x64 --publish never",
-    "build:linux": "node scripts/make-icon.js && electron-builder --linux deb rpm AppImage --x64 --publish never",
-    "build:deb": "node scripts/make-icon.js && electron-builder --linux deb --x64 --publish never",
-    "build:rpm": "node scripts/make-icon.js && electron-builder --linux rpm --x64 --publish never"
+    "build:linux": "node scripts/make-icon.js && electron-builder --linux deb rpm AppImage --x64 --publish never -c.productName=GFormJoki",
+    "build:deb": "node scripts/make-icon.js && electron-builder --linux deb --x64 --publish never -c.productName=GFormJoki",
+    "build:rpm": "node scripts/make-icon.js && electron-builder --linux rpm --x64 --publish never -c.productName=GFormJoki"
   },
   "dependencies": {
     "cheerio": "1.0.0"
@@ -98,7 +98,12 @@
     },
     "rpm": {
       "packageName": "gform-joki",
-      "artifactName": "GForm-Joki-Fedora-${version}-x64.${ext}"
+      "artifactName": "GForm-Joki-Fedora-${version}-x64.${ext}",
+      "fpm": [
+        "--rpm-compression",
+        "gzip",
+        "--rpm-rpmbuild-define=_build_id_links none"
+      ]
     },
     "appImage": {
       "artifactName": "GForm-Joki-Linux-${version}-x64.${ext}"

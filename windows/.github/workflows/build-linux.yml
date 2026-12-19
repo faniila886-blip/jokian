@@ -32,11 +32,30 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Install RPM packaging dependency
+      - name: Install RPM packaging dependencies & compatibility shim
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rpm
+          sudo apt-get install -y rpm
+          rpmbuild --version
+          REAL_RPMBUILD="$(command -v rpmbuild)"
+          mkdir -p "$RUNNER_TEMP/rpmbuild-shim"
+          cat > "$RUNNER_TEMP/rpmbuild-shim/rpmbuild" <<EOF
+          #!/usr/bin/env bash
+          args=()
+          while [[ \$# -gt 0 ]]; do
+            if [[ "\$1" == "--define" && "\${2:-}" == buildroot\\ * ]]; then
+              args+=("--buildroot" "\${2#buildroot }")
+              shift 2
+            else
+              args+=("\$1")
+              shift
+            fi
+          done
+          exec "${REAL_RPMBUILD}" "\${args[@]}"
+          EOF
+          chmod +x "$RUNNER_TEMP/rpmbuild-shim/rpmbuild"
+          echo "$RUNNER_TEMP/rpmbuild-shim" >> "$GITHUB_PATH"
 
       - name: Determine Release Tag
         id: meta
