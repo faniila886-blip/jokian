@@ -22,6 +22,7 @@ const { extractCookiesFromProfile } = require('./googleAuth');
 const { exportTwoReportFiles } = require('./reportExporter');
 const {
   openProfileBrowser,
+  readGoogleCookies,
   clearProfileSessionStorage,
   closeAllProfileBrowsers,
   configureStealthHeaders
@@ -435,27 +436,73 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
+  ipcMain.handle('profile:get-cookies', async (_ev, id) => {
+    const prof = store.getProfileById(id);
+    if (!prof) return { ok: false, cookies: '', hasAuth: false, cookieCount: 0 };
+    let raw = String(prof.capturedCookies || '').trim();
+    let hasAuth = hasSapisidAuth(prof);
+
+    if (!raw) {
+      try {
+        const ses = session.fromPartition(prof.partitionKey, { cache: true });
+        const live = await readGoogleCookies(ses);
+        if (live.fullCookieHeader) {
+          raw = live.fullCookieHeader;
+          hasAuth = live.hasAuth;
+          store.updateProfile(id, {
+            capturedCookies: live.fullCookieHeader,
+            sapisid: live.sapisid,
+            sapisid1p: live.sapisid1p,
+            sapisid3p: live.sapisid3p,
+            isLoggedIn: live.hasAuth || prof.isLoggedIn
+          });
+          coordinator.scheduleBroadcast(true);
+        }
+      } catch {
+        // ignore fallback read error
+      }
+    }
+
+    const extracted = extractCookiesFromProfile({ capturedCookies: raw }, '');
+    return {
+      ok: true,
+      cookies: raw,
+      email: prof.googleEmail || '',
+      hasAuth: extracted.hasAuthCookies || hasAuth,
+      cookieCount: extracted.cookieCount
+    };
+  });
+
   ipcMain.handle('profile:paste-cookies', (_ev, id, rawCookies, email) => {
     const prof = store.getProfileById(id);
-    if (!prof) return { ok: false };
+    if (!prof) return { ok: false, error: 'Profile tidak ditemukan.' };
     const extracted = extractCookiesFromProfile({ capturedCookies: '' }, rawCookies || '');
+    if (extracted.cookieCount === 0) {
+      coordinator.appendLog('WARN', `Tempel cookies '${prof.name}' gagal: format kosong atau tidak valid.`);
+      return { ok: false, hasAuth: false, cookieCount: 0, error: 'Format cookies kosong atau tidak valid.' };
+    }
+    const cleanEmail = (email && String(email).trim()) ? String(email).trim() : prof.googleEmail;
+    const accountChanged =
+      Boolean(prof.sapisid && extracted.sapisid && prof.sapisid !== extracted.sapisid) ||
+      Boolean(prof.googleEmail && cleanEmail && prof.googleEmail.toLowerCase() !== cleanEmail.toLowerCase());
     const saved = store.updateProfile(id, {
       capturedCookies: extracted.fullCookieHeader,
-      googleEmail: (email && String(email).trim()) ? String(email).trim() : prof.googleEmail,
-      isLoggedIn: extracted.hasAuthCookies || Boolean(email && String(email).trim()),
+      googleEmail: cleanEmail,
+      isLoggedIn: extracted.hasAuthCookies || Boolean(cleanEmail),
       sapisid: extracted.sapisid,
       sapisid1p: extracted.sapisid1p,
       sapisid3p: extracted.sapisid3p,
+      ouid: accountChanged ? '' : prof.ouid,
       lastLoginAt: Date.now()
     });
     coordinator.appendLog(
       extracted.hasAuthCookies ? 'OK' : 'WARN',
       extracted.hasAuthCookies
-        ? `Cookies manual tersimpan untuk '${saved.name}' (SAPISID=${Boolean(saved.sapisid)}, 1P=${Boolean(saved.sapisid1p)}, 3P=${Boolean(saved.sapisid3p)}).`
-        : `Cookies manual disimpan untuk '${saved.name}', tetapi SAPISID belum terdeteksi.`
+        ? `Cookies manual tersimpan untuk '${saved.name}' (${extracted.cookieCount} item • SAPISID=${Boolean(saved.sapisid)}, 1P=${Boolean(saved.sapisid1p)}, 3P=${Boolean(saved.sapisid3p)}).`
+        : `Cookies manual disimpan untuk '${saved.name}' (${extracted.cookieCount} item), tetapi SAPISID belum terdeteksi.`
     );
     coordinator.scheduleBroadcast(true);
-    return { ok: true, hasAuth: extracted.hasAuthCookies };
+    return { ok: true, hasAuth: extracted.hasAuthCookies, cookieCount: extracted.cookieCount };
   });
 
   ipcMain.handle('profile:clear-session', async (_ev, id) => {

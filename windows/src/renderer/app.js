@@ -176,9 +176,56 @@
   function openPasteCookieModal(profile) {
     const emailInput = h('input', { class: 'input', value: profile.googleEmail || '', placeholder: 'nama@gmail.com (opsional)' });
     const cookieArea = h('textarea', {
-      class: 'textarea',
-      placeholder: 'Tempel header Cookie (SAPISID=...; __Secure-1PAPISID=...) atau JSON cookie dari ekstensi browser Chrome'
+      class: 'textarea mono',
+      style: 'min-height: 150px;',
+      placeholder: 'Tempel header Cookie (SAPISID=...; __Secure-1PAPISID=...), format "Cookie: ...", atau JSON array dari ekstensi browser / salinan Android.'
     });
+    const statusText = h('div', {
+      class: 'card-sub mono',
+      text: 'Tempel cookies dari Chrome, Android, atau komputer lain. Cookies lama profile ini akan diganti.'
+    });
+
+    const updatePreview = () => {
+      const raw = String(cookieArea.value || '').trim();
+      if (!raw) {
+        statusText.textContent = 'Tempel cookies dari Chrome, Android, atau komputer lain. Cookies lama profile ini akan diganti.';
+        return;
+      }
+      let count = 0;
+      let hasSapisid = false;
+      if (raw.startsWith('[')) {
+        try {
+          const arr = JSON.parse(raw);
+          if (Array.isArray(arr)) {
+            count = arr.filter((i) => i && i.name && i.value !== undefined && String(i.value).trim()).length;
+            hasSapisid = arr.some((i) => i && ['SAPISID', '__Secure-1PAPISID', '__Secure-3PAPISID'].includes(String(i.name || '').trim()) && String(i.value || '').trim());
+          }
+        } catch {
+          count = 0;
+        }
+      }
+      if (count === 0) {
+        const cleaned = raw.replace(/^cookie\s*:\s*/i, '').replace(/\r?\n/g, ';');
+        const seen = new Set();
+        for (const seg of cleaned.split(';')) {
+          const idx = seg.indexOf('=');
+          if (idx > 0) {
+            const k = seg.slice(0, idx).trim();
+            const v = seg.slice(idx + 1).trim();
+            if (k && v) {
+              seen.add(k);
+              if (k === 'SAPISID' || k === '__Secure-1PAPISID' || k === '__Secure-3PAPISID') hasSapisid = true;
+            }
+          }
+        }
+        count = seen.size;
+      }
+      statusText.textContent = count === 0
+        ? 'Format belum dikenali. Gunakan "name=value; ..." atau JSON array.'
+        : `Terdeteksi ${count} cookie • ${hasSapisid ? 'SAPISID OK' : 'SAPISID belum ditemukan'}`;
+    };
+
+    cookieArea.addEventListener('input', updatePreview);
 
     openModal({
       title: `Tempel Cookies — ${profile.name}`,
@@ -186,10 +233,40 @@
       bodyNodes: [
         h('div', {
           class: 'card-sub',
-          text: 'Gunakan ini jika Google menolak login di browser embedded. Buka docs.google.com/forms di Chrome, buka DevTools → Network → salin header "cookie".'
+          text: 'Kompatibel dengan salinan dari Android, Windows, Linux, atau DevTools Chrome (header "cookie" / JSON cookie extension).'
         }),
         h('div', null, h('label', { class: 'field-label', text: 'Email Akun (opsional)' }), emailInput),
-        h('div', null, h('label', { class: 'field-label', text: 'Cookie Header / JSON' }), cookieArea)
+        h('div', null,
+          h('div', { class: 'space-between', style: 'margin-bottom: 6px;' },
+            h('label', { class: 'field-label', style: 'margin-bottom: 0;', text: 'Cookie Header / JSON' }),
+            h('div', { class: 'row', style: 'gap: 6px;' },
+              h('button', {
+                class: 'btn btn-ghost btn-sm',
+                text: 'Tempel dari Clipboard',
+                onClick: async () => {
+                  const clip = await api.readClipboard();
+                  if (clip && String(clip).trim()) {
+                    cookieArea.value = String(clip).trim();
+                    updatePreview();
+                    showToast('Isi clipboard ditempel.');
+                  } else {
+                    showToast('Clipboard kosong.');
+                  }
+                }
+              }),
+              h('button', {
+                class: 'btn btn-ghost btn-sm',
+                text: 'Bersihkan',
+                onClick: () => {
+                  cookieArea.value = '';
+                  updatePreview();
+                }
+              })
+            )
+          ),
+          cookieArea
+        ),
+        statusText
       ],
       footerNodes: [
         h('button', { class: 'btn btn-ghost', text: 'Batal', onClick: closeModal }),
@@ -198,8 +275,14 @@
           text: 'Simpan Cookies',
           onClick: async () => {
             const res = await api.pasteProfileCookies(profile.id, cookieArea.value, emailInput.value);
+            if (!res || !res.ok) {
+              showToast(res?.error || 'Format cookies kosong atau tidak valid.');
+              return;
+            }
             closeModal();
-            showToast(res.hasAuth ? 'Cookies SAPISID tersimpan!' : 'Disimpan, namun SAPISID belum terdeteksi.');
+            showToast(res.hasAuth
+              ? `Cookies tersimpan (${res.cookieCount} item • SAPISID OK)!`
+              : `Cookies disimpan (${res.cookieCount} item), namun SAPISID belum terdeteksi.`);
           }
         })
       ]
@@ -942,6 +1025,21 @@
               class: 'btn btn-cyan btn-sm',
               text: 'Login Google',
               onClick: () => api.openProfileBrowser(p.id, 'https://docs.google.com/forms/u/0/')
+            }),
+            h('button', {
+              class: 'btn btn-ghost btn-sm',
+              text: 'Salin Cookies',
+              onClick: async () => {
+                const res = await api.getProfileCookies(p.id);
+                if (!res || !res.ok || !res.cookies) {
+                  showToast('Cookies kosong. Login Google atau tempel cookies dulu.');
+                  return;
+                }
+                await api.copyText(res.cookies);
+                showToast(res.hasAuth
+                  ? `Cookies disalin (${res.cookieCount} item • SAPISID OK)`
+                  : `Cookies disalin (${res.cookieCount} item)`);
+              }
             }),
             h('button', {
               class: 'btn btn-ghost btn-sm',

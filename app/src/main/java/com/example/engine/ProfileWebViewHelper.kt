@@ -10,6 +10,7 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.example.data.model.BrowserProfile
+import org.json.JSONArray
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -168,6 +169,93 @@ object ProfileWebViewHelper {
             sapisid1p = sapisid1p,
             sapisid3p = sapisid3p
         )
+    }
+
+    fun parseCookieInput(raw: String): ExtractedGoogleCookies {
+        val cookieMap = linkedMapOf<String, String>()
+        val trimmed = raw.trim()
+        if (trimmed.isNotEmpty()) {
+            var parsedJson = false
+            if (trimmed.startsWith("[")) {
+                runCatching {
+                    val arr = JSONArray(trimmed)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val k = obj.optString("name", "").trim()
+                        val v = if (obj.isNull("value")) "" else obj.optString("value", "").trim()
+                        if (k.isNotEmpty() && v.isNotEmpty()) {
+                            cookieMap[k] = v
+                        }
+                    }
+                    parsedJson = true
+                }
+            }
+
+            if (!parsedJson) {
+                val cleaned = trimmed
+                    .replace(Regex("^cookie\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+                    .replace("\r\n", ";")
+                    .replace("\n", ";")
+                    .replace("\r", ";")
+                cleaned.split(";").forEach { segment ->
+                    val idx = segment.indexOf('=')
+                    if (idx > 0) {
+                        val key = segment.substring(0, idx).trim()
+                        val value = segment.substring(idx + 1).trim()
+                        if (key.isNotEmpty() && value.isNotEmpty()) {
+                            cookieMap[key] = value
+                        }
+                    }
+                }
+            }
+        }
+
+        val sapisid = cookieMap["SAPISID"].orEmpty()
+        val sapisid1p = cookieMap["__Secure-1PAPISID"].orEmpty()
+        val sapisid3p = cookieMap["__Secure-3PAPISID"].orEmpty()
+        val fullHeader = cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        return ExtractedGoogleCookies(
+            fullCookieHeader = fullHeader,
+            cookieMap = cookieMap,
+            sapisid = sapisid,
+            sapisid1p = sapisid1p,
+            sapisid3p = sapisid3p
+        )
+    }
+
+    fun replaceProfileCookies(profile: BrowserProfile, cookieMap: Map<String, String>) {
+        // Only touch WebView CookieManager when isolated multi-profile is supported,
+        // so pasting on one profile never wipes another profile's cookies on older WebViews.
+        if (!isMultiProfileSupported()) return
+        val cm = getCookieManagerForProfile(profile, allowGlobalFallback = false) ?: return
+        runCatching {
+            cm.setAcceptCookie(true)
+            cm.removeAllCookies(null)
+            val targets = listOf(
+                "https://google.com",
+                "https://docs.google.com",
+                "https://accounts.google.com"
+            )
+            cookieMap.forEach { (key, value) ->
+                if (key.isBlank() || value.isBlank()) return@forEach
+                val isHostPrefixed = key.startsWith("__Host-")
+                val isSecurePrefixed = key.startsWith("__Secure-") || isHostPrefixed
+                val attrs = buildString {
+                    append("; Path=/")
+                    if (!isHostPrefixed) append("; Domain=.google.com")
+                    if (isSecurePrefixed || key.contains("APISID") || key.contains("SSID") || key.contains("PSID")) {
+                        append("; Secure")
+                    }
+                }
+                val cookieLine = "$key=$value$attrs"
+                targets.forEach { url ->
+                    if (!isHostPrefixed || url == "https://docs.google.com" || url == "https://accounts.google.com") {
+                        runCatching { cm.setCookie(url, cookieLine) }
+                    }
+                }
+            }
+            cm.flush()
+        }
     }
 
     fun clearProfileData(profile: BrowserProfile) {

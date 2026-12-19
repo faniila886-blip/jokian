@@ -255,6 +255,7 @@ function closeAllProfileBrowsers() {
 
 module.exports = {
   openProfileBrowser,
+  readGoogleCookies,
   clearProfileSessionStorage,
   closeAllProfileBrowsers,
   configureStealthHeaders

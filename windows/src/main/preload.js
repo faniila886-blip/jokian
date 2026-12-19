@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('gformApi', {
   updateProfile: (id, patch) => ipcRenderer.invoke('profile:update', id, patch),
   deleteProfile: (id) => ipcRenderer.invoke('profile:delete', id),
   openProfileBrowser: (id, url) => ipcRenderer.invoke('profile:open-browser', id, url),
+  getProfileCookies: (id) => ipcRenderer.invoke('profile:get-cookies', id),
   pasteProfileCookies: (id, rawCookies, email) => ipcRenderer.invoke('profile:paste-cookies', id, rawCookies, email),
   clearProfileSession: (id) => ipcRenderer.invoke('profile:clear-session', id),
 

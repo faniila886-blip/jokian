@@ -12,6 +12,7 @@ function parseCookieHeader(raw) {
   const map = new Map();
   if (!raw || typeof raw !== 'string') return map;
   const trimmed = raw.trim();
+  if (!trimmed) return map;
 
   // Also support JSON array exported from browser cookie extensions
   if (trimmed.startsWith('[')) {
@@ -20,7 +21,9 @@ function parseCookieHeader(raw) {
       if (Array.isArray(arr)) {
         for (const item of arr) {
           if (item && item.name && item.value !== undefined) {
-            map.set(String(item.name).trim(), String(item.value).trim());
+            const k = String(item.name).trim();
+            const v = String(item.value).trim();
+            if (k && v) map.set(k, v);
           }
         }
         return map;
@@ -30,7 +33,10 @@ function parseCookieHeader(raw) {
     }
   }
 
-  for (const seg of trimmed.split(';')) {
+  // Strip optional leading "Cookie:" header prefix (e.g. copied from DevTools)
+  const cleaned = trimmed.replace(/^cookie\s*:\s*/i, '').replace(/\r?\n/g, ';');
+
+  for (const seg of cleaned.split(';')) {
     const idx = seg.indexOf('=');
     if (idx > 0) {
       const k = seg.slice(0, idx).trim();
@@ -55,6 +61,7 @@ function extractCookiesFromProfile(profile, extraCookies) {
   return {
     fullCookieHeader,
     cookieMap: map,
+    cookieCount: map.size,
     sapisid,
     sapisid1p,
     sapisid3p,

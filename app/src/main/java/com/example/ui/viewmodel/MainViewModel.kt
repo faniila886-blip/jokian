@@ -3,6 +3,8 @@ package com.example.ui.viewmodel
 import android.app.Activity
 import android.app.AppOpsManager
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
@@ -814,6 +816,119 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "Cookies Google tersimpan untuk '${profile.name}' (SAPISID=${sapisid.isNotBlank()}, 1P=${sapisid1p.isNotBlank()}, 3P=${sapisid3p.isNotBlank()})"
             )
         }
+    }
+
+    fun copyProfileCookies(profile: BrowserProfile, context: Context) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            var cookies = profile.capturedCookies.trim()
+            var hasAuth = profile.hasSapisidAuth()
+            var count = ProfileWebViewHelper.parseCookieInput(cookies).cookieMap.size
+
+            if (cookies.isBlank()) {
+                val extracted = withContext(Dispatchers.IO) {
+                    ProfileWebViewHelper.extractGoogleCookies(
+                        profile = profile,
+                        readLiveCookieStore = true
+                    )
+                }
+                if (extracted.fullCookieHeader.isNotBlank()) {
+                    cookies = extracted.fullCookieHeader
+                    hasAuth = extracted.hasAuthCookies()
+                    count = extracted.cookieMap.size
+                    repository.updateGoogleSession(
+                        id = profile.id,
+                        cookies = cookies,
+                        email = profile.googleEmail,
+                        isLoggedIn = hasAuth || profile.isLoggedIn,
+                        sapisid = extracted.sapisid,
+                        sapisid1p = extracted.sapisid1p,
+                        sapisid3p = extracted.sapisid3p,
+                        ouid = profile.ouid,
+                        authUser = profile.authUser
+                    )
+                }
+            }
+
+            if (cookies.isBlank()) {
+                Toast.makeText(
+                    appContext,
+                    "Cookies kosong. Login Google atau tempel cookies dulu.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+
+            val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText("Google Cookies", cookies))
+            val suffix = if (hasAuth) " • SAPISID OK" else ""
+            Toast.makeText(
+                appContext,
+                "Cookies disalin ($count item$suffix)",
+                Toast.LENGTH_SHORT
+            ).show()
+            coordinator.appendLog("INFO", "Cookies '${profile.name}' disalin ke clipboard ($count item).")
+        }
+    }
+
+    fun pasteGoogleCookies(
+        profile: BrowserProfile,
+        rawCookies: String,
+        email: String,
+        context: Context
+    ): Boolean {
+        val appContext = context.applicationContext
+        val extracted = ProfileWebViewHelper.parseCookieInput(rawCookies)
+        if (extracted.cookieMap.isEmpty()) {
+            coordinator.appendLog("WARN", "Tempel cookies '${profile.name}' gagal: format kosong atau tidak valid.")
+            Toast.makeText(
+                appContext,
+                "Format cookies kosong atau tidak valid.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return false
+        }
+
+        val cleanEmail = email.trim().ifBlank { profile.googleEmail }
+        val accountChanged = (profile.sapisid.isNotBlank() && extracted.sapisid.isNotBlank() && profile.sapisid != extracted.sapisid) ||
+            (profile.googleEmail.isNotBlank() && cleanEmail.isNotBlank() && !profile.googleEmail.equals(cleanEmail, ignoreCase = true))
+        val hasAuth = extracted.hasAuthCookies()
+        val count = extracted.cookieMap.size
+
+        viewModelScope.launch {
+            repository.updateGoogleSession(
+                id = profile.id,
+                cookies = extracted.fullCookieHeader,
+                email = cleanEmail,
+                isLoggedIn = hasAuth || cleanEmail.isNotBlank(),
+                sapisid = extracted.sapisid,
+                sapisid1p = extracted.sapisid1p,
+                sapisid3p = extracted.sapisid3p,
+                ouid = if (accountChanged) "" else profile.ouid,
+                authUser = profile.authUser
+            )
+            withContext(Dispatchers.IO) {
+                ProfileWebViewHelper.replaceProfileCookies(profile, extracted.cookieMap)
+            }
+            coordinator.appendLog(
+                if (hasAuth) "OK" else "WARN",
+                if (hasAuth) {
+                    "Cookies manual tersimpan untuk '${profile.name}' ($count item • SAPISID=${extracted.sapisid.isNotBlank()}, 1P=${extracted.sapisid1p.isNotBlank()}, 3P=${extracted.sapisid3p.isNotBlank()})."
+                } else {
+                    "Cookies manual disimpan untuk '${profile.name}' ($count item), tetapi SAPISID belum terdeteksi."
+                }
+            )
+            Toast.makeText(
+                appContext,
+                if (hasAuth) {
+                    "Cookies tersimpan ($count item • SAPISID OK)"
+                } else {
+                    "Cookies disimpan ($count item), SAPISID belum terdeteksi."
+                },
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        return true
     }
 
     // Reports & Logs
