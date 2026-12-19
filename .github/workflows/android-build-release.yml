@@ -185,7 +185,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    name: Build Linux (Debian DEB, Fedora RPM, AppImage)
+    name: Build Linux (DEB, RPM, AppImage - x64 & arm64)
     needs: prepare
     runs-on: ubuntu-latest
 
@@ -237,7 +237,7 @@ jobs:
         run: |
           npm install --no-audit --no-fund
 
-      - name: Build Linux packages (DEB, RPM, AppImage)
+      - name: Build Linux packages (DEB, RPM, AppImage - x64 & arm64)
         working-directory: windows
         shell: bash
         env:
@@ -245,11 +245,14 @@ jobs:
         run: |
           npm run build:linux
 
-      - name: List built Linux files
+      - name: Verify & List built Linux files (x64 & arm64)
         working-directory: windows
         shell: bash
         run: |
           ls -lh dist/*.deb dist/*.rpm dist/*.AppImage
+          test -f dist/*-arm64.deb
+          test -f dist/*-arm64.rpm
+          test -f dist/*-arm64.AppImage
 
       - name: Upload Linux Packages Workflow Artifact
         uses: actions/upload-artifact@v4
@@ -304,10 +307,10 @@ jobs:
             - **`GForm-Joki-Setup-*-x64.exe`**: Installer standar Windows (membuat shortcut Desktop & Start Menu).
             - **`GForm-Joki-Portable-*-x64.exe`**: Versi portabel, langsung dijalankan tanpa instalasi.
 
-            ### Linux (64-bit)
-            - **`GForm-Joki-Debian-*-x64.deb`**: Paket Debian / Ubuntu / Linux Mint (`sudo apt install ./GForm-Joki-Debian-*.deb`).
-            - **`GForm-Joki-Fedora-*-x64.rpm`**: Paket Fedora / RHEL / openSUSE (`sudo dnf install ./GForm-Joki-Fedora-*.rpm`).
-            - **`GForm-Joki-Linux-*-x64.AppImage`**: Universal Linux portabel (`chmod +x` lalu jalankan).
+            ### Linux (x64 & ARM64)
+            - **`GForm-Joki-Debian-*-arm64.deb`** / **`-x64.deb`**: Paket Debian / Ubuntu / Linux Mint (`sudo apt install ./GForm-Joki-Debian-*.deb`).
+            - **`GForm-Joki-Fedora-*-arm64.rpm`** / **`-x64.rpm`**: Paket Fedora / RHEL / openSUSE (`sudo dnf install ./GForm-Joki-Fedora-*.rpm`).
+            - **`GForm-Joki-Linux-*-arm64.AppImage`** / **`-x64.AppImage`**: Universal Linux portabel (`chmod +x` lalu jalankan).
           files: release-assets/*
           generate_release_notes: true
           draft: false

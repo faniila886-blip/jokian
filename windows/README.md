@@ -10,22 +10,30 @@ Aplikasi desktop **Windows & Linux (Debian / Ubuntu / Fedora / AppImage)** berba
 - **Multi-CSV & Editor Lengkap** (impor file CSV lokal, **impor via link / folder Google Drive / Google Sheets** dengan opsi timpa otomatis berdasarkan nama file, buat/tempel CSV, edit/tambah/hapus baris, edit teks CSV mentah, pembagian baris per-profile atau round-robin).
 - **Engine Google Form API** (Mode Normal & Mode Ngengkel tanpa batas jumlah spam shot + interval acak min–max ms, kompres foto otomatis 3–5 KB dari Google Drive / URL / file lokal PC, sinkronisasi draft basi otomatis, dan ekspor 3 pilihan laporan `.txt` — status data saja, log & respon server, atau semua 3 file).
 
-## Instalasi di Linux
+## Instalasi di Linux (x64 & ARM64)
 
 ### Debian / Ubuntu / Linux Mint (`.deb`)
 ```bash
+# Untuk ARM64 (aarch64)
+sudo apt install ./GForm-Joki-Debian-*-arm64.deb
+
+# Untuk x64 (amd64)
 sudo apt install ./GForm-Joki-Debian-*-x64.deb
 ```
 
 ### Fedora / RHEL / openSUSE (`.rpm`)
 ```bash
+# Untuk ARM64 (aarch64)
+sudo dnf install ./GForm-Joki-Fedora-*-arm64.rpm
+
+# Untuk x64 (x86_64)
 sudo dnf install ./GForm-Joki-Fedora-*-x64.rpm
 ```
 
 ### Universal Linux (`.AppImage`)
 ```bash
-chmod +x GForm-Joki-Linux-*-x64.AppImage
-./GForm-Joki-Linux-*-x64.AppImage
+chmod +x GForm-Joki-Linux-*-arm64.AppImage
+./GForm-Joki-Linux-*-arm64.AppImage
 ```
 
 > **Catatan Wayland / GNOME:** Jika ikon System Tray tidak tampil di GNOME bawaan (seperti Fedora Workstation), aplikasi tetap berjalan normal tanpa menyembunyikan jendela saat di-minimize atau di-close. Anda bisa memasang ekstensi *AppIndicator* bila ingin fitur minimize ke tray.
@@ -38,22 +46,23 @@ chmod +x GForm-Joki-Linux-*-x64.AppImage
 3. Setelah selesai, buka menu **Releases** — satu rilis berisi:
    - **Android**: `GForm-Joki-*-debug.apk`
    - **Windows**: `GForm-Joki-Setup-*-x64.exe` dan `GForm-Joki-Portable-*-x64.exe`
-   - **Linux**: `GForm-Joki-Debian-*-x64.deb`, `GForm-Joki-Fedora-*-x64.rpm`, dan `GForm-Joki-Linux-*-x64.AppImage`
+   - **Linux ARM64**: `GForm-Joki-Debian-*-arm64.deb`, `GForm-Joki-Fedora-*-arm64.rpm`, dan `GForm-Joki-Linux-*-arm64.AppImage`
+   - **Linux x64**: `GForm-Joki-Debian-*-x64.deb`, `GForm-Joki-Fedora-*-x64.rpm`, dan `GForm-Joki-Linux-*-x64.AppImage`
 
 ### Opsi 2 — Jadikan Repository GitHub Khusus Desktop
 1. Export project sebagai ZIP dari AI Studio.
 2. Buat repository baru di GitHub (mis. `gform-joki-desktop`).
 3. Upload **isi folder `windows/`** (termasuk folder `.github/workflows/build-windows-exe.yml` dan `.github/workflows/build-linux.yml`) ke repository baru tersebut.
-4. GitHub Actions akan otomatis mem-build **Windows EXE** serta **Linux DEB / RPM / AppImage** lalu mengunggahnya ke menu **Releases**.
+4. GitHub Actions akan otomatis mem-build **Windows EXE** serta **Linux DEB / RPM / AppImage (x64 & ARM64)** lalu mengunggahnya ke menu **Releases**.
 
 ## Cara Build Lokal (Opsional)
 Pastikan **Node.js 20+** terpasang (untuk build `.rpm` di Debian/Ubuntu pasang juga `sudo apt install rpm`), lalu jalankan di folder `windows/`:
 
 ```bash
 npm install
-npm run start       # jalankan langsung
-npm run build:win   # hasilkan Setup & Portable .exe di folder dist/
-npm run build:linux # hasilkan Debian (.deb), Fedora (.rpm), & AppImage di folder dist/
-npm run build:deb   # hanya .deb
-npm run build:rpm   # hanya .rpm
+npm run start             # jalankan langsung
+npm run build:win         # Setup & Portable .exe (x64)
+npm run build:linux       # Debian (.deb), Fedora (.rpm), & AppImage (x64 & arm64)
+npm run build:linux:arm64 # khusus ARM64
+npm run build:linux:x64   # khusus x64
 ```

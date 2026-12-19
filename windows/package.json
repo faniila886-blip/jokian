@@ -13,9 +13,11 @@
     "start": "node scripts/make-icon.js && electron .",
     "build:win": "node scripts/make-icon.js && electron-builder --win nsis portable --x64 --publish never",
     "build:portable": "node scripts/make-icon.js && electron-builder --win portable --x64 --publish never",
-    "build:linux": "node scripts/make-icon.js && electron-builder --linux deb rpm AppImage --x64 --publish never -c.productName=GFormJoki",
-    "build:deb": "node scripts/make-icon.js && electron-builder --linux deb --x64 --publish never -c.productName=GFormJoki",
-    "build:rpm": "node scripts/make-icon.js && electron-builder --linux rpm --x64 --publish never -c.productName=GFormJoki"
+    "build:linux": "node scripts/make-icon.js && electron-builder --linux deb rpm AppImage --x64 --arm64 --publish never -c.productName=GFormJoki",
+    "build:linux:x64": "node scripts/make-icon.js && electron-builder --linux deb rpm AppImage --x64 --publish never -c.productName=GFormJoki",
+    "build:linux:arm64": "node scripts/make-icon.js && electron-builder --linux deb rpm AppImage --arm64 --publish never -c.productName=GFormJoki",
+    "build:deb": "node scripts/make-icon.js && electron-builder --linux deb --x64 --arm64 --publish never -c.productName=GFormJoki",
+    "build:rpm": "node scripts/make-icon.js && electron-builder --linux rpm --x64 --arm64 --publish never -c.productName=GFormJoki"
   },
   "dependencies": {
     "cheerio": "1.0.0"
@@ -68,15 +70,15 @@
       "target": [
         {
           "target": "deb",
-          "arch": ["x64"]
+          "arch": ["x64", "arm64"]
         },
         {
           "target": "rpm",
-          "arch": ["x64"]
+          "arch": ["x64", "arm64"]
         },
         {
           "target": "AppImage",
-          "arch": ["x64"]
+          "arch": ["x64", "arm64"]
         }
       ],
       "icon": "build/icon.png",
@@ -94,11 +96,11 @@
     },
     "deb": {
       "packageName": "gform-joki",
-      "artifactName": "GForm-Joki-Debian-${version}-x64.${ext}"
+      "artifactName": "GForm-Joki-Debian-${version}-${arch}.${ext}"
     },
     "rpm": {
       "packageName": "gform-joki",
-      "artifactName": "GForm-Joki-Fedora-${version}-x64.${ext}",
+      "artifactName": "GForm-Joki-Fedora-${version}-${arch}.${ext}",
       "fpm": [
         "--rpm-compression",
         "gzip",
@@ -106,7 +108,7 @@
       ]
     },
     "appImage": {
-      "artifactName": "GForm-Joki-Linux-${version}-x64.${ext}"
+      "artifactName": "GForm-Joki-Linux-${version}-${arch}.${ext}"
     }
   }
 }

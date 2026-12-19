@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   build-linux:
-    name: Build Linux Packages (DEB, RPM, AppImage)
+    name: Build Linux Packages (DEB, RPM, AppImage - x64 & arm64)
     runs-on: ubuntu-latest
 
     steps:
@@ -89,12 +89,20 @@ jobs:
         run: |
           npm install --no-audit --no-fund
 
-      - name: Build Linux packages (DEB, RPM, AppImage)
+      - name: Build Linux packages (DEB, RPM, AppImage - x64 & arm64)
         shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           npm run build:linux
+
+      - name: Verify & List built Linux files (x64 & arm64)
+        shell: bash
+        run: |
+          ls -lh dist/*.deb dist/*.rpm dist/*.AppImage
+          test -f dist/*-arm64.deb
+          test -f dist/*-arm64.rpm
+          test -f dist/*-arm64.AppImage
 
       - name: Upload Linux Packages Artifact
         uses: actions/upload-artifact@v4
@@ -110,12 +118,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: GForm Joki Linux ${{ steps.meta.outputs.tag }}
+          name: GForm Joki Linux ${{ steps.meta.outputs.tag }} (x64 & ARM64)
           body: |
             Build otomatis **GForm Joki Linux** by Rich (WA: 085155369470).
-            - **Debian/Ubuntu (`*-Debian-*.deb`)**: `sudo apt install ./GForm-Joki-Debian-*.deb`
-            - **Fedora/RHEL (`*-Fedora-*.rpm`)**: `sudo dnf install ./GForm-Joki-Fedora-*.rpm`
-            - **AppImage (`*-Linux-*.AppImage`)**: Universal portabel (`chmod +x` lalu jalankan).
+            - **Debian/Ubuntu (`*-Debian-*-arm64.deb` / `-x64.deb`)**: `sudo apt install ./GForm-Joki-Debian-*.deb`
+            - **Fedora/RHEL (`*-Fedora-*-arm64.rpm` / `-x64.rpm`)**: `sudo dnf install ./GForm-Joki-Fedora-*.rpm`
+            - **AppImage (`*-Linux-*-arm64.AppImage` / `-x64.AppImage`)**: Universal portabel (`chmod +x` lalu jalankan).
           files: |
             dist/*.deb
             dist/*.rpm
