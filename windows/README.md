@@ -18,16 +18,16 @@ Aplikasi desktop **Windows & Linux (Debian / Ubuntu / Fedora / AppImage)** berba
 sudo apt install ./GForm-Joki-Debian-*-arm64.deb
 
 # Untuk x64 (amd64)
-sudo apt install ./GForm-Joki-Debian-*-x64.deb
+sudo apt install ./GForm-Joki-Debian-*-amd64.deb
 ```
 
 ### Fedora / RHEL / openSUSE (`.rpm`)
 ```bash
 # Untuk ARM64 (aarch64)
-sudo dnf install ./GForm-Joki-Fedora-*-arm64.rpm
+sudo dnf install ./GForm-Joki-Fedora-*-aarch64.rpm
 
 # Untuk x64 (x86_64)
-sudo dnf install ./GForm-Joki-Fedora-*-x64.rpm
+sudo dnf install ./GForm-Joki-Fedora-*-x86_64.rpm
 ```
 
 ### Universal Linux (`.AppImage`)
@@ -46,8 +46,8 @@ chmod +x GForm-Joki-Linux-*-arm64.AppImage
 3. Setelah selesai, buka menu **Releases** — satu rilis berisi:
    - **Android**: `GForm-Joki-*-debug.apk`
    - **Windows**: `GForm-Joki-Setup-*-x64.exe` dan `GForm-Joki-Portable-*-x64.exe`
-   - **Linux ARM64**: `GForm-Joki-Debian-*-arm64.deb`, `GForm-Joki-Fedora-*-arm64.rpm`, dan `GForm-Joki-Linux-*-arm64.AppImage`
-   - **Linux x64**: `GForm-Joki-Debian-*-x64.deb`, `GForm-Joki-Fedora-*-x64.rpm`, dan `GForm-Joki-Linux-*-x64.AppImage`
+   - **Linux ARM64**: `GForm-Joki-Debian-*-arm64.deb`, `GForm-Joki-Fedora-*-aarch64.rpm`, dan `GForm-Joki-Linux-*-arm64.AppImage`
+   - **Linux x64**: `GForm-Joki-Debian-*-amd64.deb`, `GForm-Joki-Fedora-*-x86_64.rpm`, dan `GForm-Joki-Linux-*-x86_64.AppImage`
 
 ### Opsi 2 — Jadikan Repository GitHub Khusus Desktop
 1. Export project sebagai ZIP dari AI Studio.

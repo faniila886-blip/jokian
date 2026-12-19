@@ -101,7 +101,7 @@ jobs:
         run: |
           ls -lh dist/*.deb dist/*.rpm dist/*.AppImage
           test -f dist/*-arm64.deb
-          test -f dist/*-arm64.rpm
+          test -f dist/*-aarch64.rpm
           test -f dist/*-arm64.AppImage
 
       - name: Upload Linux Packages Artifact
@@ -121,9 +121,9 @@ jobs:
           name: GForm Joki Linux ${{ steps.meta.outputs.tag }} (x64 & ARM64)
           body: |
             Build otomatis **GForm Joki Linux** by Rich (WA: 085155369470).
-            - **Debian/Ubuntu (`*-Debian-*-arm64.deb` / `-x64.deb`)**: `sudo apt install ./GForm-Joki-Debian-*.deb`
-            - **Fedora/RHEL (`*-Fedora-*-arm64.rpm` / `-x64.rpm`)**: `sudo dnf install ./GForm-Joki-Fedora-*.rpm`
-            - **AppImage (`*-Linux-*-arm64.AppImage` / `-x64.AppImage`)**: Universal portabel (`chmod +x` lalu jalankan).
+            - **Debian/Ubuntu (`*-Debian-*-arm64.deb` / `-amd64.deb`)**: `sudo apt install ./GForm-Joki-Debian-*.deb`
+            - **Fedora/RHEL (`*-Fedora-*-aarch64.rpm` / `-x86_64.rpm`)**: `sudo dnf install ./GForm-Joki-Fedora-*.rpm`
+            - **AppImage (`*-Linux-*-arm64.AppImage` / `-x86_64.AppImage`)**: Universal portabel (`chmod +x` lalu jalankan).
           files: |
             dist/*.deb
             dist/*.rpm

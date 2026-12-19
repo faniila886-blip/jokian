@@ -251,7 +251,7 @@ jobs:
         run: |
           ls -lh dist/*.deb dist/*.rpm dist/*.AppImage
           test -f dist/*-arm64.deb
-          test -f dist/*-arm64.rpm
+          test -f dist/*-aarch64.rpm
           test -f dist/*-arm64.AppImage
 
       - name: Upload Linux Packages Workflow Artifact
@@ -308,9 +308,9 @@ jobs:
             - **`GForm-Joki-Portable-*-x64.exe`**: Versi portabel, langsung dijalankan tanpa instalasi.
 
             ### Linux (x64 & ARM64)
-            - **`GForm-Joki-Debian-*-arm64.deb`** / **`-x64.deb`**: Paket Debian / Ubuntu / Linux Mint (`sudo apt install ./GForm-Joki-Debian-*.deb`).
-            - **`GForm-Joki-Fedora-*-arm64.rpm`** / **`-x64.rpm`**: Paket Fedora / RHEL / openSUSE (`sudo dnf install ./GForm-Joki-Fedora-*.rpm`).
-            - **`GForm-Joki-Linux-*-arm64.AppImage`** / **`-x64.AppImage`**: Universal Linux portabel (`chmod +x` lalu jalankan).
+            - **`GForm-Joki-Debian-*-arm64.deb`** / **`-amd64.deb`**: Paket Debian / Ubuntu / Linux Mint (`sudo apt install ./GForm-Joki-Debian-*.deb`).
+            - **`GForm-Joki-Fedora-*-aarch64.rpm`** / **`-x86_64.rpm`**: Paket Fedora / RHEL / openSUSE (`sudo dnf install ./GForm-Joki-Fedora-*.rpm`).
+            - **`GForm-Joki-Linux-*-arm64.AppImage`** / **`-x86_64.AppImage`**: Universal Linux portabel (`chmod +x` lalu jalankan).
           files: release-assets/*
           generate_release_notes: true
           draft: false
