@@ -171,14 +171,45 @@ object ProfileWebViewHelper {
         )
     }
 
-    fun parseCookieInput(raw: String): ExtractedGoogleCookies {
+    data class ParsedCookieBundle(
+        val email: String,
+        val cookies: ExtractedGoogleCookies
+    )
+
+    fun formatCookieWithEmail(email: String, cookies: String): String {
+        val cleanCookies = cookies.trim()
+        val cleanEmail = email.trim()
+        if (cleanCookies.isEmpty()) return ""
+        if (cleanEmail.isEmpty()) return cleanCookies
+        return "GMAIL: $cleanEmail\nCOOKIE: $cleanCookies"
+    }
+
+    fun parseCookieBundle(raw: String): ParsedCookieBundle {
+        var detectedEmail = ""
+        val remainingLines = mutableListOf<String>()
+        val metaRegex = Regex("^(?:gmail|email|akun)\\s*:\\s*(.+)$", RegexOption.IGNORE_CASE)
+
+        raw.replace("\r\n", "\n").replace("\r", "\n").split("\n").forEach { line ->
+            val match = if (remainingLines.isEmpty()) metaRegex.find(line.trim()) else null
+            if (match != null) {
+                if (detectedEmail.isBlank()) {
+                    detectedEmail = match.groupValues[1].trim()
+                }
+            } else {
+                remainingLines.add(line)
+            }
+        }
+
+        val body = remainingLines.joinToString("\n")
+            .replace(Regex("^cookie\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+            .trim()
+
         val cookieMap = linkedMapOf<String, String>()
-        val trimmed = raw.trim()
-        if (trimmed.isNotEmpty()) {
+        if (body.isNotEmpty()) {
             var parsedJson = false
-            if (trimmed.startsWith("[")) {
+            if (body.startsWith("[")) {
                 runCatching {
-                    val arr = JSONArray(trimmed)
+                    val arr = JSONArray(body)
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
                         val k = obj.optString("name", "").trim()
@@ -192,12 +223,7 @@ object ProfileWebViewHelper {
             }
 
             if (!parsedJson) {
-                val cleaned = trimmed
-                    .replace(Regex("^cookie\\s*:\\s*", RegexOption.IGNORE_CASE), "")
-                    .replace("\r\n", ";")
-                    .replace("\n", ";")
-                    .replace("\r", ";")
-                cleaned.split(";").forEach { segment ->
+                body.replace("\n", ";").split(";").forEach { segment ->
                     val idx = segment.indexOf('=')
                     if (idx > 0) {
                         val key = segment.substring(0, idx).trim()
@@ -214,13 +240,20 @@ object ProfileWebViewHelper {
         val sapisid1p = cookieMap["__Secure-1PAPISID"].orEmpty()
         val sapisid3p = cookieMap["__Secure-3PAPISID"].orEmpty()
         val fullHeader = cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
-        return ExtractedGoogleCookies(
-            fullCookieHeader = fullHeader,
-            cookieMap = cookieMap,
-            sapisid = sapisid,
-            sapisid1p = sapisid1p,
-            sapisid3p = sapisid3p
+        return ParsedCookieBundle(
+            email = detectedEmail,
+            cookies = ExtractedGoogleCookies(
+                fullCookieHeader = fullHeader,
+                cookieMap = cookieMap,
+                sapisid = sapisid,
+                sapisid1p = sapisid1p,
+                sapisid3p = sapisid3p
+            )
         )
+    }
+
+    fun parseCookieInput(raw: String): ExtractedGoogleCookies {
+        return parseCookieBundle(raw).cookies
     }
 
     fun replaceProfileCookies(profile: BrowserProfile, cookieMap: Map<String, String>) {

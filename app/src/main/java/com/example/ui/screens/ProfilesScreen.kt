@@ -783,11 +783,13 @@ private fun PasteCookiesDialog(
     var email by remember(profile.id) { mutableStateOf(profile.googleEmail) }
     var rawCookies by remember(profile.id) { mutableStateOf("") }
 
-    val preview = remember(rawCookies) {
-        if (rawCookies.isBlank()) null else ProfileWebViewHelper.parseCookieInput(rawCookies)
+    val bundle = remember(rawCookies) {
+        if (rawCookies.isBlank()) null else ProfileWebViewHelper.parseCookieBundle(rawCookies)
     }
+    val preview = bundle?.cookies
     val parsedCount = preview?.cookieMap?.size ?: 0
     val hasAuth = preview?.hasAuthCookies() == true
+    val detectedEmail = bundle?.email.orEmpty()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -806,7 +808,7 @@ private fun PasteCookiesDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Kompatibel dengan salinan dari Android, Windows, Linux, DevTools Chrome (header \"Cookie:\"), atau JSON array dari ekstensi browser. Cookies lama profile ini akan diganti.",
+                    text = "Kompatibel dengan salinan dari Android, Windows, Linux (format GMAIL + COOKIE), DevTools Chrome (header \"Cookie:\"), atau JSON array. Jika teks memuat baris GMAIL, kolom email terisi otomatis.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -831,7 +833,12 @@ private fun PasteCookiesDialog(
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
                             if (text.isNotBlank()) {
-                                rawCookies = text.trim()
+                                val trimmed = text.trim()
+                                rawCookies = trimmed
+                                val parsed = ProfileWebViewHelper.parseCookieBundle(trimmed)
+                                if (parsed.email.isNotBlank()) {
+                                    email = parsed.email
+                                }
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
@@ -860,9 +867,15 @@ private fun PasteCookiesDialog(
 
                 OutlinedTextField(
                     value = rawCookies,
-                    onValueChange = { rawCookies = it },
+                    onValueChange = { updated ->
+                        rawCookies = updated
+                        val parsedEmail = ProfileWebViewHelper.parseCookieBundle(updated).email
+                        if (parsedEmail.isNotBlank()) {
+                            email = parsedEmail
+                        }
+                    },
                     label = { Text("Cookie Header / JSON") },
-                    placeholder = { Text("SAPISID=...; __Secure-1PAPISID=...") },
+                    placeholder = { Text("GMAIL: nama@gmail.com\nCOOKIE: SAPISID=...; ...") },
                     minLines = 4,
                     maxLines = 8,
                     textStyle = TextStyle(
@@ -880,10 +893,13 @@ private fun PasteCookiesDialog(
                         hasAuth -> NeonEmerald
                         else -> AmberGold
                     }
+                    val emailSuffix = detectedEmail.ifBlank { email.trim() }.let {
+                        if (it.isNotBlank()) " • $it" else ""
+                    }
                     val statusLabel = when {
                         parsedCount == 0 -> "Format belum dikenali"
-                        hasAuth -> "Terdeteksi $parsedCount cookie • SAPISID OK"
-                        else -> "Terdeteksi $parsedCount cookie • SAPISID belum ada"
+                        hasAuth -> "Terdeteksi $parsedCount cookie • SAPISID OK$emailSuffix"
+                        else -> "Terdeteksi $parsedCount cookie • SAPISID belum ada$emailSuffix"
                     }
                     SessionPill(
                         icon = Icons.Default.Cookie,

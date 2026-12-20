@@ -18,7 +18,7 @@ const {
 
 const { LocalStore, DEFAULT_DESKTOP_UA, hasSapisidAuth } = require('./store');
 const { AutomationCoordinator } = require('./coordinator');
-const { extractCookiesFromProfile } = require('./googleAuth');
+const { extractCookiesFromProfile, formatCookieWithEmail } = require('./googleAuth');
 const { exportTwoReportFiles } = require('./reportExporter');
 const {
   openProfileBrowser,
@@ -464,10 +464,12 @@ function registerIpcHandlers() {
     }
 
     const extracted = extractCookiesFromProfile({ capturedCookies: raw }, '');
+    const email = String(prof.googleEmail || '').trim();
     return {
       ok: true,
       cookies: raw,
-      email: prof.googleEmail || '',
+      formattedText: formatCookieWithEmail(email, raw),
+      email,
       hasAuth: extracted.hasAuthCookies || hasAuth,
       cookieCount: extracted.cookieCount
     };
@@ -481,7 +483,9 @@ function registerIpcHandlers() {
       coordinator.appendLog('WARN', `Tempel cookies '${prof.name}' gagal: format kosong atau tidak valid.`);
       return { ok: false, hasAuth: false, cookieCount: 0, error: 'Format cookies kosong atau tidak valid.' };
     }
-    const cleanEmail = (email && String(email).trim()) ? String(email).trim() : prof.googleEmail;
+    const cleanEmail = (email && String(email).trim())
+      ? String(email).trim()
+      : (extracted.detectedEmail || prof.googleEmail);
     const accountChanged =
       Boolean(prof.sapisid && extracted.sapisid && prof.sapisid !== extracted.sapisid) ||
       Boolean(prof.googleEmail && cleanEmail && prof.googleEmail.toLowerCase() !== cleanEmail.toLowerCase());
@@ -495,14 +499,20 @@ function registerIpcHandlers() {
       ouid: accountChanged ? '' : prof.ouid,
       lastLoginAt: Date.now()
     });
+    const emailNote = cleanEmail ? ` • ${cleanEmail}` : '';
     coordinator.appendLog(
       extracted.hasAuthCookies ? 'OK' : 'WARN',
       extracted.hasAuthCookies
-        ? `Cookies manual tersimpan untuk '${saved.name}' (${extracted.cookieCount} item • SAPISID=${Boolean(saved.sapisid)}, 1P=${Boolean(saved.sapisid1p)}, 3P=${Boolean(saved.sapisid3p)}).`
-        : `Cookies manual disimpan untuk '${saved.name}' (${extracted.cookieCount} item), tetapi SAPISID belum terdeteksi.`
+        ? `Cookies manual tersimpan untuk '${saved.name}'${emailNote} (${extracted.cookieCount} item • SAPISID=${Boolean(saved.sapisid)}, 1P=${Boolean(saved.sapisid1p)}, 3P=${Boolean(saved.sapisid3p)}).`
+        : `Cookies manual disimpan untuk '${saved.name}'${emailNote} (${extracted.cookieCount} item), tetapi SAPISID belum terdeteksi.`
     );
     coordinator.scheduleBroadcast(true);
-    return { ok: true, hasAuth: extracted.hasAuthCookies, cookieCount: extracted.cookieCount };
+    return {
+      ok: true,
+      email: cleanEmail,
+      hasAuth: extracted.hasAuthCookies,
+      cookieCount: extracted.cookieCount
+    };
   });
 
   ipcMain.handle('profile:clear-session', async (_ev, id) => {

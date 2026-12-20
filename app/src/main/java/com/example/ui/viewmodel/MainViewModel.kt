@@ -859,15 +859,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
+            val clipboardText = ProfileWebViewHelper.formatCookieWithEmail(profile.googleEmail, cookies)
             val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            clipboard?.setPrimaryClip(ClipData.newPlainText("Google Cookies", cookies))
+            clipboard?.setPrimaryClip(ClipData.newPlainText("Google Cookies", clipboardText))
+            val emailPrefix = if (profile.googleEmail.isNotBlank()) "${profile.googleEmail.trim()} • " else ""
             val suffix = if (hasAuth) " • SAPISID OK" else ""
             Toast.makeText(
                 appContext,
-                "Cookies disalin ($count item$suffix)",
+                "Cookies disalin ($emailPrefix$count item$suffix)",
                 Toast.LENGTH_SHORT
             ).show()
-            coordinator.appendLog("INFO", "Cookies '${profile.name}' disalin ke clipboard ($count item).")
+            coordinator.appendLog(
+                "INFO",
+                "Cookies '${profile.name}'${if (profile.googleEmail.isNotBlank()) " (${profile.googleEmail})" else ""} disalin ke clipboard ($count item)."
+            )
         }
     }
 
@@ -878,7 +883,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         context: Context
     ): Boolean {
         val appContext = context.applicationContext
-        val extracted = ProfileWebViewHelper.parseCookieInput(rawCookies)
+        val bundle = ProfileWebViewHelper.parseCookieBundle(rawCookies)
+        val extracted = bundle.cookies
         if (extracted.cookieMap.isEmpty()) {
             coordinator.appendLog("WARN", "Tempel cookies '${profile.name}' gagal: format kosong atau tidak valid.")
             Toast.makeText(
@@ -889,11 +895,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return false
         }
 
-        val cleanEmail = email.trim().ifBlank { profile.googleEmail }
+        val cleanEmail = email.trim()
+            .ifBlank { bundle.email }
+            .ifBlank { profile.googleEmail }
         val accountChanged = (profile.sapisid.isNotBlank() && extracted.sapisid.isNotBlank() && profile.sapisid != extracted.sapisid) ||
             (profile.googleEmail.isNotBlank() && cleanEmail.isNotBlank() && !profile.googleEmail.equals(cleanEmail, ignoreCase = true))
         val hasAuth = extracted.hasAuthCookies()
         val count = extracted.cookieMap.size
+        val emailNote = if (cleanEmail.isNotBlank()) " • $cleanEmail" else ""
 
         viewModelScope.launch {
             repository.updateGoogleSession(
@@ -913,17 +922,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             coordinator.appendLog(
                 if (hasAuth) "OK" else "WARN",
                 if (hasAuth) {
-                    "Cookies manual tersimpan untuk '${profile.name}' ($count item • SAPISID=${extracted.sapisid.isNotBlank()}, 1P=${extracted.sapisid1p.isNotBlank()}, 3P=${extracted.sapisid3p.isNotBlank()})."
+                    "Cookies manual tersimpan untuk '${profile.name}'$emailNote ($count item • SAPISID=${extracted.sapisid.isNotBlank()}, 1P=${extracted.sapisid1p.isNotBlank()}, 3P=${extracted.sapisid3p.isNotBlank()})."
                 } else {
-                    "Cookies manual disimpan untuk '${profile.name}' ($count item), tetapi SAPISID belum terdeteksi."
+                    "Cookies manual disimpan untuk '${profile.name}'$emailNote ($count item), tetapi SAPISID belum terdeteksi."
                 }
             )
             Toast.makeText(
                 appContext,
                 if (hasAuth) {
-                    "Cookies tersimpan ($count item • SAPISID OK)"
+                    "Cookies tersimpan ($count item • SAPISID OK$emailNote)"
                 } else {
-                    "Cookies disimpan ($count item), SAPISID belum terdeteksi."
+                    "Cookies disimpan ($count item$emailNote), SAPISID belum terdeteksi."
                 },
                 Toast.LENGTH_LONG
             ).show()

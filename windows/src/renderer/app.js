@@ -191,11 +191,28 @@
         statusText.textContent = 'Tempel cookies dari Chrome, Android, atau komputer lain. Cookies lama profile ini akan diganti.';
         return;
       }
+
+      // Extract optional GMAIL:/EMAIL:/Akun: header line
+      let detectedEmail = '';
+      const remainingLines = [];
+      for (const line of raw.split(/\r?\n/)) {
+        const metaMatch = line.trim().match(/^(?:gmail|email|akun)\s*:\s*(.+)$/i);
+        if (metaMatch && remainingLines.length === 0) {
+          if (!detectedEmail) detectedEmail = metaMatch[1].trim();
+          continue;
+        }
+        remainingLines.push(line);
+      }
+      if (detectedEmail) {
+        emailInput.value = detectedEmail;
+      }
+
+      const body = remainingLines.join('\n').replace(/^cookie\s*:\s*/i, '').trim();
       let count = 0;
       let hasSapisid = false;
-      if (raw.startsWith('[')) {
+      if (body.startsWith('[')) {
         try {
-          const arr = JSON.parse(raw);
+          const arr = JSON.parse(body);
           if (Array.isArray(arr)) {
             count = arr.filter((i) => i && i.name && i.value !== undefined && String(i.value).trim()).length;
             hasSapisid = arr.some((i) => i && ['SAPISID', '__Secure-1PAPISID', '__Secure-3PAPISID'].includes(String(i.name || '').trim()) && String(i.value || '').trim());
@@ -204,8 +221,8 @@
           count = 0;
         }
       }
-      if (count === 0) {
-        const cleaned = raw.replace(/^cookie\s*:\s*/i, '').replace(/\r?\n/g, ';');
+      if (count === 0 && body) {
+        const cleaned = body.replace(/\r?\n/g, ';');
         const seen = new Set();
         for (const seg of cleaned.split(';')) {
           const idx = seg.indexOf('=');
@@ -220,9 +237,10 @@
         }
         count = seen.size;
       }
+      const emailInfo = (detectedEmail || emailInput.value.trim()) ? ` • ${detectedEmail || emailInput.value.trim()}` : '';
       statusText.textContent = count === 0
-        ? 'Format belum dikenali. Gunakan "name=value; ..." atau JSON array.'
-        : `Terdeteksi ${count} cookie • ${hasSapisid ? 'SAPISID OK' : 'SAPISID belum ditemukan'}`;
+        ? 'Format belum dikenali. Gunakan "name=value; ...", "GMAIL: ...\\nCOOKIE: ...", atau JSON array.'
+        : `Terdeteksi ${count} cookie • ${hasSapisid ? 'SAPISID OK' : 'SAPISID belum ditemukan'}${emailInfo}`;
     };
 
     cookieArea.addEventListener('input', updatePreview);
@@ -233,7 +251,7 @@
       bodyNodes: [
         h('div', {
           class: 'card-sub',
-          text: 'Kompatibel dengan salinan dari Android, Windows, Linux, atau DevTools Chrome (header "cookie" / JSON cookie extension).'
+          text: 'Kompatibel dengan salinan dari Android, Windows, Linux (format GMAIL + COOKIE), header DevTools Chrome, atau JSON cookie extension. Jika teks memuat baris GMAIL, kolom email terisi otomatis.'
         }),
         h('div', null, h('label', { class: 'field-label', text: 'Email Akun (opsional)' }), emailInput),
         h('div', null,
@@ -280,9 +298,10 @@
               return;
             }
             closeModal();
+            const em = res.email ? ` • ${res.email}` : '';
             showToast(res.hasAuth
-              ? `Cookies tersimpan (${res.cookieCount} item • SAPISID OK)!`
-              : `Cookies disimpan (${res.cookieCount} item), namun SAPISID belum terdeteksi.`);
+              ? `Cookies tersimpan (${res.cookieCount} item • SAPISID OK${em})!`
+              : `Cookies disimpan (${res.cookieCount} item${em}), namun SAPISID belum terdeteksi.`);
           }
         })
       ]
@@ -1035,10 +1054,12 @@
                   showToast('Cookies kosong. Login Google atau tempel cookies dulu.');
                   return;
                 }
-                await api.copyText(res.cookies);
+                const payload = res.formattedText || res.cookies;
+                await api.copyText(payload);
+                const em = res.email ? `${res.email} • ` : '';
                 showToast(res.hasAuth
-                  ? `Cookies disalin (${res.cookieCount} item • SAPISID OK)`
-                  : `Cookies disalin (${res.cookieCount} item)`);
+                  ? `Cookies disalin (${em}${res.cookieCount} item • SAPISID OK)`
+                  : `Cookies disalin (${em}${res.cookieCount} item)`);
               }
             }),
             h('button', {

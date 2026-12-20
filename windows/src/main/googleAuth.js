@@ -8,10 +8,38 @@ function sha1Hex(input) {
   return crypto.createHash('sha1').update(String(input), 'utf8').digest('hex');
 }
 
+function splitCookieBundleMetadata(raw) {
+  if (!raw || typeof raw !== 'string') return { email: '', cookieBody: '' };
+  let email = '';
+  const remainingLines = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmedLine = line.trim();
+    const metaMatch = trimmedLine.match(/^(?:gmail|email|akun)\s*:\s*(.+)$/i);
+    if (metaMatch && remainingLines.length === 0) {
+      if (!email) email = metaMatch[1].trim();
+      continue;
+    }
+    remainingLines.push(line);
+  }
+  return {
+    email,
+    cookieBody: remainingLines.join('\n').trim()
+  };
+}
+
+function formatCookieWithEmail(email, cookies) {
+  const cleanCookies = String(cookies || '').trim();
+  const cleanEmail = String(email || '').trim();
+  if (!cleanCookies) return '';
+  if (!cleanEmail) return cleanCookies;
+  return `GMAIL: ${cleanEmail}\nCOOKIE: ${cleanCookies}`;
+}
+
 function parseCookieHeader(raw) {
   const map = new Map();
   if (!raw || typeof raw !== 'string') return map;
-  const trimmed = raw.trim();
+  const { cookieBody } = splitCookieBundleMetadata(raw);
+  const trimmed = cookieBody.replace(/^cookie\s*:\s*/i, '').trim();
   if (!trimmed) return map;
 
   // Also support JSON array exported from browser cookie extensions
@@ -33,8 +61,7 @@ function parseCookieHeader(raw) {
     }
   }
 
-  // Strip optional leading "Cookie:" header prefix (e.g. copied from DevTools)
-  const cleaned = trimmed.replace(/^cookie\s*:\s*/i, '').replace(/\r?\n/g, ';');
+  const cleaned = trimmed.replace(/\r?\n/g, ';');
 
   for (const seg of cleaned.split(';')) {
     const idx = seg.indexOf('=');
@@ -48,6 +75,7 @@ function parseCookieHeader(raw) {
 }
 
 function extractCookiesFromProfile(profile, extraCookies) {
+  const extraMeta = splitCookieBundleMetadata(extraCookies || '');
   const map = parseCookieHeader(profile?.capturedCookies || '');
   if (extraCookies && typeof extraCookies === 'string') {
     for (const [k, v] of parseCookieHeader(extraCookies)) {
@@ -62,6 +90,7 @@ function extractCookiesFromProfile(profile, extraCookies) {
     fullCookieHeader,
     cookieMap: map,
     cookieCount: map.size,
+    detectedEmail: extraMeta.email || '',
     sapisid,
     sapisid1p,
     sapisid3p,
@@ -93,6 +122,8 @@ function extractAuthUserFromUrl(url, fallback = '0') {
 
 module.exports = {
   sha1Hex,
+  splitCookieBundleMetadata,
+  formatCookieWithEmail,
   parseCookieHeader,
   extractCookiesFromProfile,
   buildSapisidAuthHeader,
