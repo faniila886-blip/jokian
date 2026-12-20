@@ -19,6 +19,11 @@ const {
 const { LocalStore, DEFAULT_DESKTOP_UA, hasSapisidAuth } = require('./store');
 const { AutomationCoordinator } = require('./coordinator');
 const { extractCookiesFromProfile, formatCookieWithEmail } = require('./googleAuth');
+const {
+  buildExportFileName,
+  serializeAccountsExport,
+  parseAccountsImport
+} = require('./accountBackup');
 const { exportTwoReportFiles } = require('./reportExporter');
 const {
   openProfileBrowser,
@@ -530,6 +535,190 @@ function registerIpcHandlers() {
     coordinator.appendLog('WARN', `Sesi & cookies '${prof.name}' direset.`);
     coordinator.scheduleBroadcast(true);
     return { ok: true };
+  });
+
+  ipcMain.handle('profiles:export', async () => {
+    const profiles = store.getProfiles();
+    if (!profiles || profiles.length === 0) {
+      return { ok: false, error: 'Belum ada akun untuk di-export.' };
+    }
+
+    // Backfill any blank capturedCookies from live Electron session before exporting
+    const exportList = [];
+    for (const p of profiles) {
+      let current = p;
+      if (!String(p.capturedCookies || '').trim() && p.partitionKey) {
+        try {
+          const ses = session.fromPartition(p.partitionKey, { cache: true });
+          const live = await readGoogleCookies(ses);
+          if (live.fullCookieHeader) {
+            current = store.updateProfile(p.id, {
+              capturedCookies: live.fullCookieHeader,
+              sapisid: live.sapisid,
+              sapisid1p: live.sapisid1p,
+              sapisid3p: live.sapisid3p,
+              isLoggedIn: live.hasAuth || p.isLoggedIn
+            }) || p;
+          }
+        } catch {
+          // ignore fallback read error
+        }
+      }
+      exportList.push(current);
+    }
+
+    const parent = (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) ? mainWindow : undefined;
+    const defaultName = buildExportFileName(new Date());
+    const save = await dialog.showSaveDialog(parent, {
+      title: 'Export Semua Akun Google (JSON)',
+      defaultPath: path.join(app.getPath('downloads'), defaultName),
+      filters: [{ name: 'JSON Backup Akun', extensions: ['json'] }]
+    });
+    if (save.canceled || !save.filePath) {
+      return { ok: false, canceled: true };
+    }
+
+    try {
+      const jsonText = serializeAccountsExport(exportList, process.platform);
+      fs.writeFileSync(save.filePath, jsonText, 'utf8');
+      coordinator.appendLog('OK', `Export ${exportList.length} akun ke '${path.basename(save.filePath)}'.`);
+      coordinator.scheduleBroadcast(true);
+      return { ok: true, filePath: save.filePath, fileName: path.basename(save.filePath), count: exportList.length };
+    } catch (err) {
+      return { ok: false, error: `Gagal menyimpan file: ${err.message}` };
+    }
+  });
+
+  ipcMain.handle('profiles:inspect-import', async () => {
+    const parent = (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) ? mainWindow : undefined;
+    const pick = await dialog.showOpenDialog(parent, {
+      title: 'Pilih File Export Akun (JSON)',
+      properties: ['openFile'],
+      filters: [
+        { name: 'JSON Backup Akun', extensions: ['json'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    });
+    if (pick.canceled || !pick.filePaths || pick.filePaths.length === 0) {
+      return { ok: false, canceled: true };
+    }
+    const filePath = pick.filePaths[0];
+    try {
+      const rawText = fs.readFileSync(filePath, 'utf8');
+      const parsed = parseAccountsImport(rawText);
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+      return {
+        ok: true,
+        filePath,
+        fileName: path.basename(filePath),
+        platform: parsed.platform,
+        totalCount: parsed.accounts.length,
+        accounts: parsed.accounts.map((a) => ({
+          name: a.name,
+          googleEmail: a.googleEmail,
+          hasAuth: a.hasAuth,
+          cookieCount: a.cookieCount
+        }))
+      };
+    } catch (err) {
+      return { ok: false, error: `Gagal membaca file: ${err.message}` };
+    }
+  });
+
+  ipcMain.handle('profiles:apply-import', async (_ev, payload) => {
+    const filePath = payload && payload.filePath ? String(payload.filePath) : '';
+    const mode = payload && payload.mode === 'REPLACE' ? 'REPLACE' : 'MERGE';
+    if (!filePath) return { ok: false, error: 'Path file tidak valid.' };
+
+    let parsed;
+    try {
+      const rawText = fs.readFileSync(filePath, 'utf8');
+      parsed = parseAccountsImport(rawText);
+    } catch (err) {
+      return { ok: false, error: `Gagal membaca file: ${err.message}` };
+    }
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    let replacedCount = 0;
+
+    if (mode === 'REPLACE') {
+      const oldProfiles = [...store.getProfiles()];
+      replacedCount = oldProfiles.length;
+      for (const old of oldProfiles) {
+        await clearProfileSessionStorage(old.partitionKey);
+        store.deleteProfile(old.id);
+      }
+    }
+
+    for (const acc of parsed.accounts) {
+      const existing = mode === 'MERGE'
+        ? store.getProfiles().find((p) => {
+            if (acc.googleEmail && p.googleEmail) {
+              return p.googleEmail.trim().toLowerCase() === acc.googleEmail.toLowerCase();
+            }
+            if (!acc.googleEmail && !p.googleEmail) {
+              return p.name.trim().toLowerCase() === acc.name.toLowerCase();
+            }
+            return false;
+          })
+        : null;
+
+      if (existing) {
+        store.updateProfile(existing.id, {
+          name: acc.name || existing.name,
+          googleEmail: acc.googleEmail || existing.googleEmail,
+          isEnabledForBurst: acc.isEnabledForBurst,
+          userAgentMode: acc.userAgentMode,
+          customUserAgent: acc.customUserAgent,
+          capturedCookies: acc.capturedCookies || existing.capturedCookies,
+          sapisid: acc.capturedCookies ? acc.sapisid : existing.sapisid,
+          sapisid1p: acc.capturedCookies ? acc.sapisid1p : existing.sapisid1p,
+          sapisid3p: acc.capturedCookies ? acc.sapisid3p : existing.sapisid3p,
+          ouid: acc.ouid || (acc.capturedCookies && acc.sapisid !== existing.sapisid ? '' : existing.ouid),
+          authUser: acc.authUser || existing.authUser,
+          colorHex: acc.colorHex || existing.colorHex,
+          isLoggedIn: acc.isLoggedIn || existing.isLoggedIn,
+          lastLoginAt: acc.lastLoginAt || Date.now()
+        });
+        updatedCount++;
+      } else {
+        const created = store.createProfile({
+          name: acc.name,
+          userAgentMode: acc.userAgentMode,
+          customUserAgent: acc.customUserAgent,
+          colorHex: acc.colorHex
+        });
+        store.updateProfile(created.id, {
+          googleEmail: acc.googleEmail,
+          isEnabledForBurst: acc.isEnabledForBurst,
+          capturedCookies: acc.capturedCookies,
+          sapisid: acc.sapisid,
+          sapisid1p: acc.sapisid1p,
+          sapisid3p: acc.sapisid3p,
+          ouid: acc.ouid,
+          authUser: acc.authUser,
+          isLoggedIn: acc.isLoggedIn,
+          lastLoginAt: acc.lastLoginAt
+        });
+        createdCount++;
+      }
+    }
+
+    const msg = mode === 'REPLACE'
+      ? `Import selesai (ganti semua): ${createdCount} akun dimuat dari '${path.basename(filePath)}'.`
+      : `Import selesai (gabung): ${createdCount} baru, ${updatedCount} diperbarui dari '${path.basename(filePath)}'.`;
+    coordinator.appendLog('OK', msg);
+    coordinator.scheduleBroadcast(true);
+    return {
+      ok: true,
+      mode,
+      createdCount,
+      updatedCount,
+      replacedCount,
+      totalCount: parsed.accounts.length
+    };
   });
 
   // CSV

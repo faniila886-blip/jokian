@@ -308,6 +308,58 @@
     });
   }
 
+  function openImportProfilesModal(info) {
+    const listNodes = (info.accounts || []).map((acc, idx) =>
+      h('div', {
+        class: 'space-between',
+        style: 'padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-elev);'
+      },
+        h('div', { class: 'grow' },
+          h('div', { style: 'font-weight: 700; font-size: 13px;', text: `${idx + 1}. ${acc.name}` }),
+          h('div', { class: 'card-sub mono', text: acc.googleEmail || 'Tanpa email' })
+        ),
+        h('div', { class: 'row', style: 'gap: 6px;' },
+          h('span', { class: 'badge cyan', text: `${acc.cookieCount} cookie` }),
+          h('span', { class: `badge ${acc.hasAuth ? 'green' : 'amber'}`, text: acc.hasAuth ? 'SAPISID OK' : 'KOSONG' })
+        )
+      )
+    );
+
+    const runImport = async (mode) => {
+      if (mode === 'REPLACE' && !confirm(`Semua akun yang ada saat ini akan diganti dengan ${info.totalCount} akun dari file ini. Lanjutkan?`)) {
+        return;
+      }
+      const res = await api.applyImportProfiles({ filePath: info.filePath, mode });
+      if (!res || !res.ok) {
+        showToast(res?.error || 'Gagal mengimpor akun.');
+        return;
+      }
+      closeModal();
+      showToast(mode === 'REPLACE'
+        ? `Import selesai: ${res.createdCount} akun dimuat.`
+        : `Import selesai: ${res.createdCount} baru, ${res.updatedCount} diperbarui.`);
+    };
+
+    openModal({
+      title: `Import Akun — ${info.fileName}`,
+      wide: true,
+      bodyNodes: [
+        h('div', {
+          class: 'card-sub',
+          text: `Ditemukan ${info.totalCount} akun${info.platform ? ` (sumber: ${info.platform})` : ''}. Pilih "Gabung & Perbarui" agar akun lain tetap aman, atau "Ganti Semua" untuk menyamakan persis dengan file.`
+        }),
+        h('div', {
+          style: 'display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto;'
+        }, ...listNodes)
+      ],
+      footerNodes: [
+        h('button', { class: 'btn btn-ghost', text: 'Batal', onClick: closeModal }),
+        h('button', { class: 'btn btn-amber', text: 'Ganti Semua', onClick: () => runImport('REPLACE') }),
+        h('button', { class: 'btn btn-emerald', text: 'Gabung & Perbarui', onClick: () => runImport('MERGE') })
+      ]
+    });
+  }
+
   function openPasteCsvModal() {
     const nameInput = h('input', { class: 'input', value: `data_${(state?.csvDatasets?.length || 0) + 1}.csv` });
     const area = h('textarea', {
@@ -1396,6 +1448,24 @@
 
   // Profiles
   $('addProfileBtn').addEventListener('click', openAddProfileModal);
+  $('exportProfilesBtn').addEventListener('click', async () => {
+    const res = await api.exportProfiles();
+    if (res && res.canceled) return;
+    if (!res || !res.ok) {
+      showToast(res?.error || 'Gagal export akun.');
+      return;
+    }
+    showToast(`Berhasil export ${res.count} akun ke ${res.fileName}`);
+  });
+  $('importProfilesBtn').addEventListener('click', async () => {
+    const res = await api.inspectImportProfiles();
+    if (res && res.canceled) return;
+    if (!res || !res.ok) {
+      showToast(res?.error || 'File export akun tidak valid.');
+      return;
+    }
+    openImportProfilesModal(res);
+  });
 
   // CSV
   $('importCsvFileBtn').addEventListener('click', async () => {

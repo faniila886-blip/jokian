@@ -26,6 +26,9 @@ contextBridge.exposeInMainWorld('gformApi', {
   getProfileCookies: (id) => ipcRenderer.invoke('profile:get-cookies', id),
   pasteProfileCookies: (id, rawCookies, email) => ipcRenderer.invoke('profile:paste-cookies', id, rawCookies, email),
   clearProfileSession: (id) => ipcRenderer.invoke('profile:clear-session', id),
+  exportProfiles: () => ipcRenderer.invoke('profiles:export'),
+  inspectImportProfiles: () => ipcRenderer.invoke('profiles:inspect-import'),
+  applyImportProfiles: (payload) => ipcRenderer.invoke('profiles:apply-import', payload),
 
   // CSV
   pickAndImportCsv: () => ipcRenderer.invoke('csv:pick-import'),

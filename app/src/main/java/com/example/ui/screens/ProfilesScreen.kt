@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,6 +38,8 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Cookie
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.TableChart
@@ -83,6 +87,9 @@ import com.example.data.model.BrowserProfile
 import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import com.example.data.model.UserAgentPreset
+import com.example.engine.AccountBackupHelper
+import com.example.engine.AccountImportMode
+import com.example.engine.AccountImportParseResult
 import com.example.engine.ProfileWebViewHelper
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CoralRed
@@ -116,6 +123,28 @@ fun ProfilesScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<BrowserProfile?>(null) }
     var pastingProfile by remember { mutableStateOf<BrowserProfile?>(null) }
+    var pendingImport by remember { mutableStateOf<AccountImportParseResult?>(null) }
+    var showReplaceConfirm by remember { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportAccountsToUri(uri, context)
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.inspectAccountsImportUri(uri, context) { parsed ->
+                if (parsed.ok) {
+                    pendingImport = parsed
+                }
+            }
+        }
+    }
 
     val globalDatasetId = remember(csvDatasets, settings.activeCsvDatasetId) {
         csvDatasets.firstOrNull { it.id == settings.activeCsvDatasetId }?.id
@@ -170,6 +199,63 @@ fun ProfilesScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Spacer(Modifier.size(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        exportLauncher.launch(AccountBackupHelper.buildExportFileName())
+                                    },
+                                    enabled = profiles.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("export_accounts_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FileUpload,
+                                        contentDescription = "Export semua akun ke file JSON",
+                                        tint = ElectricCyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Export Akun",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("import_accounts_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FileDownload,
+                                        contentDescription = "Import semua akun dari file JSON",
+                                        tint = NeonEmerald,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Import Akun",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -279,6 +365,58 @@ fun ProfilesScreen(
             onSave = { rawCookies, email ->
                 val ok = viewModel.pasteGoogleCookies(prof, rawCookies, email, context)
                 if (ok) pastingProfile = null
+            }
+        )
+    }
+
+    pendingImport?.let { parsed ->
+        ImportAccountsDialog(
+            parsed = parsed,
+            onDismiss = {
+                pendingImport = null
+                showReplaceConfirm = false
+            },
+            onMerge = {
+                pendingImport = null
+                showReplaceConfirm = false
+                viewModel.applyAccountsImport(parsed, AccountImportMode.MERGE, context)
+            },
+            onRequestReplace = { showReplaceConfirm = true }
+        )
+    }
+
+    if (showReplaceConfirm) {
+        val parsed = pendingImport
+        AlertDialog(
+            onDismissRequest = { showReplaceConfirm = false },
+            title = { Text("Ganti Semua Akun?") },
+            text = {
+                Text(
+                    "Semua akun yang tersimpan saat ini akan dihapus dan diganti dengan ${parsed?.accounts?.size ?: 0} akun dari file export."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showReplaceConfirm = false
+                        pendingImport = null
+                        if (parsed != null) {
+                            viewModel.applyAccountsImport(parsed, AccountImportMode.REPLACE, context)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CoralRed,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.testTag("confirm_replace_accounts_btn")
+                ) {
+                    Text("Ya, Ganti Semua")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReplaceConfirm = false }) {
+                    Text("Batal")
+                }
             }
         )
     }
@@ -920,6 +1058,100 @@ private fun PasteCookiesDialog(
                 )
             ) {
                 Text("Simpan Cookies", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        }
+    )
+}
+
+@Composable
+private fun ImportAccountsDialog(
+    parsed: AccountImportParseResult,
+    onDismiss: () -> Unit,
+    onMerge: () -> Unit,
+    onRequestReplace: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Import Akun (${parsed.accounts.size})") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Ditemukan ${parsed.accounts.size} akun${if (parsed.platform.isNotBlank()) " (sumber: ${parsed.platform})" else ""}. Pilih \"Gabung\" agar akun lain tetap aman, atau \"Ganti Semua\" untuk menyamakan persis dengan file.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                parsed.accounts.forEachIndexed { idx, acc ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, TerminalBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "${idx + 1}. ${acc.name}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = acc.googleEmail.ifBlank { "Tanpa email" },
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SessionPill(
+                                    icon = Icons.Default.Cookie,
+                                    label = "${acc.cookieCount} cookie",
+                                    color = ElectricCyan
+                                )
+                                SessionPill(
+                                    icon = Icons.Default.VerifiedUser,
+                                    label = if (acc.hasAuth) "SAPISID OK" else "Kosong",
+                                    color = if (acc.hasAuth) NeonEmerald else AmberGold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = onRequestReplace,
+                    modifier = Modifier.testTag("import_accounts_replace_btn")
+                ) {
+                    Text("Ganti Semua", color = AmberGold)
+                }
+                Button(
+                    onClick = onMerge,
+                    modifier = Modifier.testTag("import_accounts_merge_btn"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeonEmerald,
+                        contentColor = ObsidianBg
+                    )
+                ) {
+                    Text("Gabung", fontWeight = FontWeight.Bold)
+                }
             }
         },
         dismissButton = {

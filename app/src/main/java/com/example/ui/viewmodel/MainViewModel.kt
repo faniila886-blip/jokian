@@ -6,6 +6,7 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,6 +18,9 @@ import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import com.example.data.repository.AppSettings
 import com.example.data.repository.WaLinkSourceMode
+import com.example.engine.AccountBackupHelper
+import com.example.engine.AccountImportMode
+import com.example.engine.AccountImportParseResult
 import com.example.engine.BotMoodState
 import com.example.engine.CaughtLinkEvent
 import com.example.engine.ConsoleLine
@@ -938,6 +942,209 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ).show()
         }
         return true
+    }
+
+    fun exportAccountsToUri(uri: Uri, context: Context) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val profiles = repository.getAllProfilesOnce()
+                    if (profiles.isEmpty()) {
+                        return@runCatching 0
+                    }
+                    // Backfill blank capturedCookies from live WebView cookie store before writing
+                    val enriched = profiles.map { p ->
+                        if (p.capturedCookies.isNotBlank()) {
+                            p
+                        } else {
+                            val live = ProfileWebViewHelper.extractGoogleCookies(
+                                profile = p,
+                                readLiveCookieStore = true
+                            )
+                            if (live.fullCookieHeader.isNotBlank()) {
+                                repository.updateGoogleSession(
+                                    id = p.id,
+                                    cookies = live.fullCookieHeader,
+                                    email = p.googleEmail,
+                                    isLoggedIn = live.hasAuthCookies() || p.isLoggedIn,
+                                    sapisid = live.sapisid,
+                                    sapisid1p = live.sapisid1p,
+                                    sapisid3p = live.sapisid3p,
+                                    ouid = p.ouid,
+                                    authUser = p.authUser
+                                )
+                                p.copy(
+                                    capturedCookies = live.fullCookieHeader,
+                                    sapisid = live.sapisid,
+                                    sapisid1p = live.sapisid1p,
+                                    sapisid3p = live.sapisid3p,
+                                    isLoggedIn = live.hasAuthCookies() || p.isLoggedIn
+                                )
+                            } else {
+                                p
+                            }
+                        }
+                    }
+                    val jsonText = AccountBackupHelper.buildExportJson(enriched)
+                    appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(jsonText.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("Tidak dapat membuka file tujuan.")
+                    enriched.size
+                }
+            }
+
+            result.fold(
+                onSuccess = { count ->
+                    if (count == 0) {
+                        Toast.makeText(appContext, "Belum ada akun untuk di-export.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        coordinator.appendLog("OK", "Export $count akun ke file JSON berhasil.")
+                        Toast.makeText(appContext, "Berhasil export $count akun!", Toast.LENGTH_LONG).show()
+                    }
+                },
+                onFailure = { err ->
+                    coordinator.appendLog("ERR", "Gagal export akun: ${err.message}")
+                    Toast.makeText(appContext, "Gagal export akun: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            )
+        }
+    }
+
+    fun inspectAccountsImportUri(
+        uri: Uri,
+        context: Context,
+        onResult: (AccountImportParseResult) -> Unit
+    ) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val parsed = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = appContext.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                        it.readText()
+                    } ?: error("Tidak dapat membaca file yang dipilih.")
+                    AccountBackupHelper.parseImportJson(raw)
+                }.getOrElse { err ->
+                    AccountImportParseResult(ok = false, error = "Gagal membaca file: ${err.message}")
+                }
+            }
+            if (!parsed.ok) {
+                Toast.makeText(appContext, parsed.error ?: "File export akun tidak valid.", Toast.LENGTH_LONG).show()
+            }
+            onResult(parsed)
+        }
+    }
+
+    fun applyAccountsImport(
+        parsed: AccountImportParseResult,
+        mode: AccountImportMode,
+        context: Context
+    ) {
+        val appContext = context.applicationContext
+        if (!parsed.ok || parsed.accounts.isEmpty()) return
+
+        viewModelScope.launch {
+            var createdCount = 0
+            var updatedCount = 0
+
+            withContext(Dispatchers.IO) {
+                if (mode == AccountImportMode.REPLACE) {
+                    val existingAll = repository.getAllProfilesOnce()
+                    existingAll.forEach { old ->
+                        ProfileWebViewHelper.clearProfileData(old)
+                        repository.deleteProfile(old)
+                    }
+                }
+
+                val currentProfiles = repository.getAllProfilesOnce().toMutableList()
+                for (acc in parsed.accounts) {
+                    val existing = if (mode == AccountImportMode.MERGE) {
+                        currentProfiles.firstOrNull { p ->
+                            if (acc.googleEmail.isNotBlank() && p.googleEmail.isNotBlank()) {
+                                p.googleEmail.trim().equals(acc.googleEmail, ignoreCase = true)
+                            } else if (acc.googleEmail.isBlank() && p.googleEmail.isBlank()) {
+                                p.name.trim().equals(acc.name, ignoreCase = true)
+                            } else {
+                                false
+                            }
+                        }
+                    } else {
+                        null
+                    }
+
+                    if (existing != null) {
+                        val updated = existing.copy(
+                            name = acc.name.ifBlank { existing.name },
+                            googleEmail = acc.googleEmail.ifBlank { existing.googleEmail },
+                            isEnabledForBurst = acc.isEnabledForBurst,
+                            userAgentMode = acc.userAgentMode,
+                            customUserAgent = acc.customUserAgent,
+                            capturedCookies = acc.capturedCookies.ifBlank { existing.capturedCookies },
+                            sapisid = if (acc.capturedCookies.isNotBlank()) acc.sapisid else existing.sapisid,
+                            sapisid1p = if (acc.capturedCookies.isNotBlank()) acc.sapisid1p else existing.sapisid1p,
+                            sapisid3p = if (acc.capturedCookies.isNotBlank()) acc.sapisid3p else existing.sapisid3p,
+                            ouid = acc.ouid.ifBlank {
+                                if (acc.capturedCookies.isNotBlank() && acc.sapisid != existing.sapisid) "" else existing.ouid
+                            },
+                            authUser = acc.authUser.ifBlank { existing.authUser },
+                            colorHex = acc.colorHex,
+                            isLoggedIn = acc.isLoggedIn || existing.isLoggedIn,
+                            lastLoginAt = acc.lastLoginAt
+                        )
+                        repository.updateProfile(updated)
+                        if (acc.capturedCookies.isNotBlank()) {
+                            ProfileWebViewHelper.replaceProfileCookies(
+                                updated,
+                                ProfileWebViewHelper.parseCookieInput(acc.capturedCookies).cookieMap
+                            )
+                        }
+                        val idx = currentProfiles.indexOfFirst { it.id == existing.id }
+                        if (idx >= 0) currentProfiles[idx] = updated
+                        updatedCount++
+                    } else {
+                        val newId = repository.createProfile(
+                            name = acc.name,
+                            userAgentMode = acc.userAgentMode,
+                            customUserAgent = acc.customUserAgent,
+                            colorHex = acc.colorHex
+                        )
+                        val inserted = repository.getProfileById(newId)
+                        if (inserted != null) {
+                            val filled = inserted.copy(
+                                googleEmail = acc.googleEmail,
+                                isEnabledForBurst = acc.isEnabledForBurst,
+                                capturedCookies = acc.capturedCookies,
+                                sapisid = acc.sapisid,
+                                sapisid1p = acc.sapisid1p,
+                                sapisid3p = acc.sapisid3p,
+                                ouid = acc.ouid,
+                                authUser = acc.authUser,
+                                isLoggedIn = acc.isLoggedIn,
+                                lastLoginAt = acc.lastLoginAt
+                            )
+                            repository.updateProfile(filled)
+                            if (acc.capturedCookies.isNotBlank()) {
+                                ProfileWebViewHelper.replaceProfileCookies(
+                                    filled,
+                                    ProfileWebViewHelper.parseCookieInput(acc.capturedCookies).cookieMap
+                                )
+                            }
+                            currentProfiles.add(filled)
+                        }
+                        createdCount++
+                    }
+                }
+            }
+
+            val msg = if (mode == AccountImportMode.REPLACE) {
+                "Import selesai (ganti semua): $createdCount akun dimuat."
+            } else {
+                "Import selesai (gabung): $createdCount baru, $updatedCount diperbarui."
+            }
+            coordinator.appendLog("OK", msg)
+            Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
+        }
     }
 
     // Reports & Logs
