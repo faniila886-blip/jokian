@@ -196,7 +196,7 @@ class AutomationCoordinator {
   clearAllReportsAndLogs() {
     this.store.clearReportsAndLogs();
     this.consoleLines = [];
-    this.appendLog('INFO', 'Semua laporan & log aktivitas dibersihkan.');
+    this.appendLog('INFO', 'Semua status data, laporan & log aktivitas dibersihkan (isi CSV tetap aman).');
     this.scheduleBroadcast(true);
   }
 

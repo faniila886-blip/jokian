@@ -404,6 +404,11 @@ class LocalStore {
   clearReportsAndLogs() {
     this.state.reports = [];
     this.state.activityLogs = [];
+    this.state.csvRows.forEach((r) => {
+      if (r.status !== 'PENDING') {
+        r.status = 'PENDING';
+      }
+    });
     this.scheduleSave();
   }
 }

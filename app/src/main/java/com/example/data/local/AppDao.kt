@@ -136,6 +136,9 @@ interface CsvRowDao {
     @Query("UPDATE csv_rows SET status = :status WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String)
 
+    @Query("UPDATE csv_rows SET status = 'PENDING'")
+    suspend fun resetAllStatuses()
+
     @Query("DELETE FROM csv_rows WHERE id = :id")
     suspend fun deleteById(id: Long)
 

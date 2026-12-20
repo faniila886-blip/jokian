@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -41,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,6 +87,7 @@ fun LogsScreen(viewModel: MainViewModel) {
     var sectionTab by remember { mutableStateOf("STATUS") } // STATUS, REPORTS, ACTIVITY
     var statusFilterMode by remember { mutableStateOf("ALL") } // ALL, SUKSES, GAGAL
     var filterMode by remember { mutableStateOf("ALL") }
+    var showClearConfirm by remember { mutableStateOf(false) }
 
     val statusEntries = remember(csvDatasets, csvRows) {
         ReportExporter.buildStatusEntries(csvDatasets, csvRows)
@@ -134,12 +137,12 @@ fun LogsScreen(viewModel: MainViewModel) {
                             )
                         }
                         IconButton(
-                            onClick = { viewModel.clearAllReportsAndLogs() },
+                            onClick = { showClearConfirm = true },
                             modifier = Modifier.testTag("clear_logs_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteSweep,
-                                contentDescription = "Hapus laporan API dan log aktivitas (data CSV tetap aman)"
+                                contentDescription = "Hapus status data, respon server, dan log aktivitas (isi data CSV tetap aman)"
                             )
                         }
                     }
@@ -347,6 +350,38 @@ fun LogsScreen(viewModel: MainViewModel) {
                 }
             }
         }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Hapus Semua Laporan?") },
+            text = {
+                Text(
+                    "Semua status data (SUKSES/GAGAL), respon server, dan log kegiatan akan dibersihkan. Isi data CSV tetap aman (statusnya direset ke PENDING)."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearConfirm = false
+                        viewModel.clearAllReportsAndLogs(context)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CoralRed,
+                        contentColor = ObsidianBg
+                    ),
+                    modifier = Modifier.testTag("confirm_clear_logs_btn")
+                ) {
+                    Text("Ya, Hapus", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("Batal")
+                }
+            }
+        )
     }
 }
 

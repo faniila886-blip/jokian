@@ -1531,9 +1531,9 @@
   $('exportLogsReportsBtn').addEventListener('click', () => handleExportReports('LOGS_AND_REPORTS'));
   $('exportReportsBtn').addEventListener('click', () => handleExportReports('ALL'));
   $('clearAllReportsBtn').addEventListener('click', async () => {
-    if (confirm('Hapus semua laporan respon server & log kegiatan? (Data CSV & statusnya tidak dihapus)')) {
+    if (confirm('Hapus semua status data (SUKSES/GAGAL), laporan respon server & log kegiatan? (Isi data CSV tetap aman, statusnya direset ke PENDING)')) {
       await api.clearAllReports();
-      showToast('Log & laporan respon dibersihkan');
+      showToast('Status data, log & laporan respon dibersihkan');
     }
   });
 

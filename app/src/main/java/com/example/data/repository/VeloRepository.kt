@@ -239,5 +239,6 @@ class VeloRepository(
     suspend fun clearAllReportsAndLogs() {
         reportDao.clearReports()
         reportDao.clearActivityLogs()
+        csvRowDao.resetAllStatuses()
     }
 }

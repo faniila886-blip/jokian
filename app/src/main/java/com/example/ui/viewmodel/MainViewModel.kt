@@ -1185,10 +1185,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearAllReportsAndLogs() {
+    fun clearAllReportsAndLogs(context: Context? = null) {
+        val appContext = context?.applicationContext
         viewModelScope.launch {
             repository.clearAllReportsAndLogs()
             coordinator.clearConsoleDisplayOnly()
+            if (appContext != null) {
+                Toast.makeText(
+                    appContext,
+                    "Status data, respon server & log dibersihkan",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 }
