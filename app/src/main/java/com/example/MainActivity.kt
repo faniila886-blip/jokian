@@ -7,6 +7,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Chat
@@ -43,6 +46,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -53,9 +57,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -247,12 +253,46 @@ private fun VeloRunnerRoot(
                 if (!isBrowserFullscreen) {
                     TopAppBar(
                         title = {
+                            val appContext = LocalContext.current
+                            val versionName = remember(appContext) {
+                                runCatching {
+                                    appContext.packageManager
+                                        .getPackageInfo(appContext.packageName, 0)
+                                        .versionName
+                                        .orEmpty()
+                                }.getOrDefault("")
+                            }
                             Column {
-                                Text(
-                                    text = "GForm Joki",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "GForm Joki",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Surface(
+                                        color = ElectricCyan.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier
+                                            .border(
+                                                width = 1.dp,
+                                                color = ElectricCyan.copy(alpha = 0.45f),
+                                                shape = RoundedCornerShape(6.dp)
+                                            )
+                                            .testTag("app_version_badge")
+                                    ) {
+                                        Text(
+                                            text = if (versionName.isNotBlank()) "ANDROID v$versionName" else "ANDROID",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ElectricCyan,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = "by Rich • WA: 085155369470",
                                     fontFamily = JetBrainsMonoFontFamily,

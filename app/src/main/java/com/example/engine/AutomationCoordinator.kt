@@ -153,9 +153,13 @@ class AutomationCoordinator(
     private var logSequence = 0L
 
     init {
+        val ver = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        }.getOrDefault("")
+        val verTag = if (ver.isNotBlank()) " v$ver" else ""
         appendLog(
             "INFO",
-            "GForm Joki by Rich (WA: 085155369470) siap (Single-Run • Multi-Profile API)."
+            "GForm Joki by Rich (WA: 085155369470) Android$verTag siap (Single-Run • Multi-Profile API)."
         )
     }
 

@@ -23,11 +23,17 @@ function fmtStamp() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
 }
 
-function buildReportContent(reports) {
+function getPlatformTag(appVersion = '') {
+  const osTag = process.platform === 'linux' ? 'LINUX' : process.platform === 'darwin' ? 'MACOS' : 'WINDOWS';
+  const ver = String(appVersion || '').trim();
+  return ver ? `${osTag} v${ver}` : osTag;
+}
+
+function buildReportContent(reports, appVersion = '') {
   const okCount = reports.filter((r) => r.outcome === 'SUKSES').length;
   const lines = [
     '================================================================================',
-    'LAPORAN SEMUA RESPON SERVER (SUKSES & GAGAL) - GFORM JOKI BY RICH (WINDOWS)',
+    `LAPORAN SEMUA RESPON SERVER (SUKSES & GAGAL) - GFORM JOKI BY RICH (${getPlatformTag(appVersion)})`,
     `Waktu Generate : ${fmtDateTime(Date.now())}`,
     `Total Respon   : ${reports.length} (SUKSES: ${okCount} | GAGAL/NON-SUKSES: ${reports.length - okCount})`,
     '================================================================================',
@@ -58,10 +64,10 @@ function buildReportContent(reports) {
   return lines.join('\r\n');
 }
 
-function buildActivityLogContent(logs, settings, totalRows) {
+function buildActivityLogContent(logs, settings, totalRows, appVersion = '') {
   const lines = [
     '================================================================================',
-    'LOG KEGIATAN DETAIL BOT - GFORM JOKI BY RICH [WINDOWS]',
+    `LOG KEGIATAN DETAIL BOT - GFORM JOKI BY RICH [${getPlatformTag(appVersion)}]`,
     `Waktu Generate : ${fmtDateTime(Date.now())}`,
     `Mode Spam      : ${settings.spamMode ? 'MODE NGENGKEL AKTIF' : 'MODE NGENGKEL NONAKTIF'}`,
     `Progress CSV   : ${Math.min(settings.currentCsvIndex || 0, totalRows)}/${totalRows} baris`,
@@ -167,7 +173,8 @@ async function exportTwoReportFiles({
   totalRows,
   csvDatasets = [],
   csvRows = [],
-  mode = 'ALL'
+  mode = 'ALL',
+  appVersion = ''
 }) {
   const normalizedMode = (mode === 'STATUS_ONLY' || mode === 'LOGS_AND_REPORTS') ? mode : 'ALL';
   const includeStatus = normalizedMode === 'STATUS_ONLY' || normalizedMode === 'ALL';
@@ -207,12 +214,12 @@ async function exportTwoReportFiles({
   }
   if (hasReports) {
     const file = path.join(outDir, `laporan_respon_server_${stamp}.txt`);
-    fs.writeFileSync(file, buildReportContent(reports), 'utf8');
+    fs.writeFileSync(file, buildReportContent(reports, appVersion), 'utf8');
     saved.push(file);
   }
   if (hasLogs) {
     const file = path.join(outDir, `log_kegiatan_bot_${stamp}.txt`);
-    fs.writeFileSync(file, buildActivityLogContent(activityLogs, settings, totalRows), 'utf8');
+    fs.writeFileSync(file, buildActivityLogContent(activityLogs, settings, totalRows, appVersion), 'utf8');
     saved.push(file);
   }
 

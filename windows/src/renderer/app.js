@@ -13,6 +13,26 @@
 
   const $ = (id) => document.getElementById(id);
 
+  let cachedAppVersion = '';
+  function resolvePlatformLabel(raw) {
+    const p = String(raw || api?.platform || '').toLowerCase();
+    if (p === 'linux') return 'LINUX';
+    if (p === 'darwin') return 'MACOS';
+    return 'WINDOWS';
+  }
+  function updateBrandBadge(rawPlatform, rawLabel, rawVersion) {
+    const pill = $('brandPlatformPill');
+    if (!pill) return;
+    const osLabel = rawLabel || resolvePlatformLabel(rawPlatform);
+    const ver = String(rawVersion || cachedAppVersion || '').trim();
+    if (ver) cachedAppVersion = ver;
+    pill.textContent = ver ? `${osLabel} v${ver}` : osLabel;
+  }
+  updateBrandBadge(api?.platform, '', '');
+  if (api && typeof api.getAppVersion === 'function') {
+    api.getAppVersion().then((ver) => updateBrandBadge(api?.platform, '', ver)).catch(() => {});
+  }
+
   function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
     if (attrs) {
@@ -880,6 +900,7 @@
 
     document.body.classList.toggle('light', !settings.isDarkTheme);
     $('themeToggleBtn').textContent = settings.isDarkTheme ? '☀' : '☾';
+    updateBrandBadge(state.platform, state.platformLabel, state.appVersion);
 
     // Auto-mount WA Web immediately if WA Web source is active or user logged in before
     if (!waWebMounted && (settings.waLinkSourceMode !== 'CLIPBOARD' || settings.waWebWasLoggedIn)) {

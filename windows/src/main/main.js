@@ -821,9 +821,11 @@ function registerIpcHandlers() {
       totalRows: csvRows.length,
       csvDatasets: store.getCsvDatasets(),
       csvRows,
-      mode: mode || 'ALL'
+      mode: mode || 'ALL',
+      appVersion: app.getVersion()
     });
   });
+  ipcMain.handle('app:get-version', () => app.getVersion());
   ipcMain.handle('reports:get-detail', (_ev, reportId) => {
     return store.getReports().find((r) => r.id === Number(reportId)) || null;
   });
@@ -892,7 +894,7 @@ if (gotLock) {
   app.whenReady().then(() => {
     appIcon = loadAppIcon();
     store = new LocalStore(app.getPath('userData'));
-    coordinator = new AutomationCoordinator(store, broadcastState, triggerWaWebScan);
+    coordinator = new AutomationCoordinator(store, broadcastState, triggerWaWebScan, app.getVersion());
     registerIpcHandlers();
     createTray();
     createMainWindow();

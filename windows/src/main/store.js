@@ -405,11 +405,11 @@ class LocalStore {
     this.state.reports = [];
     this.state.activityLogs = [];
     this.state.csvRows.forEach((r) => {
-      if (r.status !== 'PENDING') {
+      if (String(r.status || '').trim().toUpperCase() !== 'PENDING') {
         r.status = 'PENDING';
       }
     });
-    this.scheduleSave();
+    this.saveNow();
   }
 }
 

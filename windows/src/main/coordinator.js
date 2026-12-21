@@ -19,10 +19,18 @@ function formatTimeMs() {
 }
 
 class AutomationCoordinator {
-  constructor(store, onBroadcast, onTriggerWaWebScan) {
+  constructor(store, onBroadcast, onTriggerWaWebScan, appVersion = '') {
     this.store = store;
     this.onBroadcast = onBroadcast;
     this.onTriggerWaWebScan = onTriggerWaWebScan;
+    this.appVersion = String(appVersion || '').trim();
+    if (!this.appVersion) {
+      try {
+        this.appVersion = String(require('../../package.json').version || '').trim();
+      } catch {
+        this.appVersion = '';
+      }
+    }
     this.photoCompressor = new PhotoCompressor();
     this.formEngine = new GoogleFormApiEngine(store, this.photoCompressor);
 
@@ -44,9 +52,11 @@ class AutomationCoordinator {
     this.clipboardTimer = null;
     this.broadcastTimer = null;
 
+    const osName = process.platform === 'linux' ? 'Linux' : process.platform === 'darwin' ? 'macOS' : 'Windows';
+    const verTag = this.appVersion ? ` v${this.appVersion}` : '';
     this.appendLog(
       'INFO',
-      'GForm Joki by Rich (WA: 085155369470) Windows siap (Single-Run • Multi-Profile API).'
+      `GForm Joki by Rich (WA: 085155369470) ${osName}${verTag} siap (Single-Run • Multi-Profile API).`
     );
     this.startClipboardPoller();
   }
@@ -110,7 +120,10 @@ class AutomationCoordinator {
       lastMissionSummary: this.lastMissionSummary,
       profileStates: this.profileStates,
       consoleLines: this.consoleLines,
-      lastCaughtLink: this.lastCaughtLink
+      lastCaughtLink: this.lastCaughtLink,
+      platform: process.platform,
+      platformLabel: process.platform === 'linux' ? 'LINUX' : process.platform === 'darwin' ? 'MACOS' : 'WINDOWS',
+      appVersion: this.appVersion
     };
   }
 
