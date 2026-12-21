@@ -113,8 +113,8 @@ function sendWaWebReport(payload) {
     const requestId = `warpt_${Date.now()}_${++waReportSeq}`;
     const timer = setTimeout(() => {
       pendingWaReportRequests.delete(requestId);
-      resolve({ ok: false, sentText: false, sentFile: false, message: 'Timeout menunggu WA Web mengirim laporan (25 detik).' });
-    }, 25000);
+      resolve({ ok: false, sentText: false, sentFile: false, message: 'Timeout menunggu WA Web mengirim laporan (40 detik).' });
+    }, 40000);
     pendingWaReportRequests.set(requestId, (res) => {
       clearTimeout(timer);
       resolve(res);

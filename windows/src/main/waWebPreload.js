@@ -233,6 +233,7 @@ const { ipcRenderer } = require('electron');
       } catch {
         // ignore
       }
+      // Strictly fire ONE click action (never both dispatchEvent('click') AND target.click()!)
       const rect = target.getBoundingClientRect();
       const cx = rect.left + Math.max(1, rect.width / 2);
       const cy = rect.top + Math.max(1, rect.height / 2);
@@ -242,7 +243,6 @@ const { ipcRenderer } = require('electron');
       try { target.dispatchEvent(new PointerEvent('pointerup', { ...common, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true })); } catch { /* ignore */ }
       target.dispatchEvent(new MouseEvent('mouseup', { ...common, buttons: 0 }));
       target.dispatchEvent(new MouseEvent('click', { ...common, buttons: 0 }));
-      if (typeof target.click === 'function') target.click();
       return true;
     } catch {
       try {
@@ -252,6 +252,20 @@ const { ipcRenderer } = require('electron');
         return false;
       }
     }
+  }
+
+  function clickOnce(el) {
+    if (!el) return false;
+    const target = el.closest('button, [role="button"]') || el;
+    try {
+      if (typeof target.click === 'function') {
+        target.click();
+        return true;
+      }
+    } catch {
+      // fall back to single synthetic click
+    }
+    return clickElement(target, true);
   }
 
   function normalizeText(s) {
@@ -668,6 +682,21 @@ const { ipcRenderer } = require('electron');
     composer.focus();
     await sleep(120);
 
+    // Clear any leftover text before inserting so nothing gets duplicated
+    if ((composer.textContent || '').trim().length > 0) {
+      try {
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(composer);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand('delete', false, null);
+      } catch {
+        // ignore
+      }
+      await sleep(100);
+    }
+
     // Prefer synthetic paste so multiline text stays in one message bubble
     let inserted = false;
     try {
@@ -713,7 +742,7 @@ const { ipcRenderer } = require('electron');
     await sleep(320);
     const sendBtn = findSendButton(false);
     if (sendBtn) {
-      clickElement(sendBtn);
+      clickOnce(sendBtn);
     } else {
       composer.dispatchEvent(new KeyboardEvent('keydown', {
         key: 'Enter',
@@ -725,24 +754,42 @@ const { ipcRenderer } = require('electron');
       }));
     }
 
-    await sleep(600);
+    await sleep(650);
     return { ok: true };
   }
 
-  function pickDocumentFileInput() {
+  function findDocumentFileInputs() {
     const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
-    if (inputs.length === 0) return null;
-    // Prefer input accepting documents / wildcard over image-only input
-    const wildcard = inputs.find((inp) => {
+    const scored = inputs.map((inp) => {
       const acc = String(inp.getAttribute('accept') || '').trim().toLowerCase();
-      return !acc || acc === '*/*' || acc === '*' || acc.includes('text/') || acc.includes('.txt');
+      let score = 0;
+      if (acc === '*' || acc === '*/*' || acc === '') score = 100;
+      else if (acc.includes('.txt') || acc.includes('text/plain') || acc.includes('text/')) score = 90;
+      else if (acc.includes('application/')) score = 70;
+      else if (acc.includes('image/') && !acc.includes('*')) score = -10;
+      return { inp, acc, score };
     });
-    if (wildcard) return wildcard;
-    const nonMediaOnly = inputs.find((inp) => {
-      const acc = String(inp.getAttribute('accept') || '').trim().toLowerCase();
-      return !(acc.includes('image/') && !acc.includes('*'));
-    });
-    return nonMediaOnly || inputs[0];
+    return scored.filter((x) => x.score >= 0).sort((a, b) => b.score - a.score).map((x) => x.inp);
+  }
+
+  function setInputFiles(inputEl, fileList) {
+    if (!inputEl) return false;
+    try {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'files')?.set;
+      if (setter) setter.call(inputEl, fileList);
+      else inputEl.files = fileList;
+      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+      inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    } catch {
+      try {
+        inputEl.files = fileList;
+        inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      } catch {
+        return false;
+      }
+    }
   }
 
   function base64ToUint8Array(b64) {
@@ -752,16 +799,81 @@ const { ipcRenderer } = require('electron');
     return out;
   }
 
+  function findPreviewSendButton() {
+    const footer = document.querySelector('#main footer');
+    const selectors = [
+      '[data-testid="send"]',
+      'div[role="button"][aria-label*="Send" i]',
+      'div[role="button"][aria-label*="Kirim" i]',
+      'button[aria-label*="Send" i]',
+      'button[aria-label*="Kirim" i]',
+      'span[data-icon="wds-ic-send-filled"]',
+      'span[data-icon="send"]'
+    ];
+    for (const sel of selectors) {
+      const nodes = document.querySelectorAll(sel);
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const n = nodes[i];
+        if (footer && footer.contains(n)) continue;
+        // Skip sidebar/header elements just in case
+        const side = document.querySelector('#side');
+        if (side && side.contains(n)) continue;
+        const rect = n.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) return n;
+      }
+    }
+    return null;
+  }
+
+  function isPreviewOpen() {
+    return Boolean(findPreviewSendButton());
+  }
+
   async function waitForPreviewAndSend(timeoutMs) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       await sleep(250);
-      const sendBtn = findSendButton(true);
+      const sendBtn = findPreviewSendButton();
       if (sendBtn) {
-        await sleep(350);
-        clickElement(sendBtn);
-        await sleep(600);
+        await sleep(450);
+        clickOnce(sendBtn);
+        // Wait briefly for preview overlay to close (up to 2s)
+        const closeEnd = Date.now() + 2000;
+        while (Date.now() < closeEnd) {
+          await sleep(200);
+          if (!findPreviewSendButton()) break;
+        }
+        await sleep(400);
         return true;
+      }
+    }
+    return false;
+  }
+
+  function closeAttachMenuIfOpen() {
+    try {
+      const menu = document.querySelector('[role="application"], ul[role="list"], [data-testid="attach-menu-list"]');
+      if (menu) {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function isAttachMenuVisible() {
+    const docHints = [
+      'li[data-animate-dropdown-item="true"] [data-icon*="doc" i]',
+      '[data-icon="attach-document"]',
+      '[data-icon="document-filled-refreshed"]',
+      '[aria-label*="Document" i]',
+      '[aria-label*="Dokumen" i]'
+    ];
+    for (const sel of docHints) {
+      const el = document.querySelector(sel);
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) return true;
       }
     }
     return false;
@@ -775,62 +887,81 @@ const { ipcRenderer } = require('electron');
     const dt = new DataTransfer();
     dt.items.add(file);
 
-    // Strategy 1: open attach menu and inject into document input[type="file"]
-    const attachSelectors = [
-      '#main footer button[aria-label*="Attach" i]',
-      '#main footer button[aria-label*="Lampirkan" i]',
-      '#main footer button[title*="Attach" i]',
-      '#main footer button[title*="Lampirkan" i]',
-      '#main footer span[data-icon="plus"]',
-      '#main footer span[data-icon="plus-rounded"]',
-      '#main footer span[data-icon="clip"]',
-      '#main footer span[data-icon="attach-menu-plus"]'
-    ];
-    let fileInput = pickDocumentFileInput();
-    if (!fileInput) {
-      for (const sel of attachSelectors) {
-        const btn = document.querySelector(sel);
-        if (btn) {
-          clickElement(btn);
-          await sleep(450);
-          break;
-        }
-      }
-      fileInput = pickDocumentFileInput();
-    } else {
-      // Ensure attach menu opens if needed for fresh document input
-      for (const sel of attachSelectors) {
-        const btn = document.querySelector(sel);
-        if (btn) {
-          clickElement(btn);
-          await sleep(450);
-          break;
-        }
-      }
-      fileInput = pickDocumentFileInput() || fileInput;
-    }
-
-    if (fileInput) {
+    // Strategy 1: synthetic paste of File directly into composer (cleanest, never opens OS picker or toggles menu)
+    const composer = findFooterComposer();
+    if (composer) {
       try {
-        fileInput.files = dt.files;
-        fileInput.dispatchEvent(new Event('input', { bubbles: true }));
-        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-        if (await waitForPreviewAndSend(4000)) {
+        composer.focus();
+        await sleep(100);
+        composer.dispatchEvent(new ClipboardEvent('paste', {
+          clipboardData: dt,
+          bubbles: true,
+          cancelable: true
+        }));
+        if (await waitForPreviewAndSend(2600)) {
           return { ok: true };
         }
       } catch {
-        // fall through to drag-drop strategy
+        // continue
       }
     }
 
-    // Strategy 2: synthetic drag & drop onto #main chat pane
-    const mainEl = document.querySelector('#main');
-    if (mainEl) {
-      try {
-        mainEl.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
-        mainEl.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
-        mainEl.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    // Strategy 2: inject directly into an already-present document <input type="file"> (without toggling attach menu)
+    let docInputs = findDocumentFileInputs();
+    for (let i = 0; i < docInputs.length; i++) {
+      if (isPreviewOpen()) break;
+      if (setInputFiles(docInputs[i], dt.files)) {
+        if (await waitForPreviewAndSend(2800)) {
+          return { ok: true };
+        }
+      }
+    }
+
+    // Strategy 3: open attach menu ONCE (only if not already visible), then inject into newly mounted document input
+    if (!isAttachMenuVisible()) {
+      const attachSelectors = [
+        '#main footer button[aria-label*="Attach" i]',
+        '#main footer button[aria-label*="Lampirkan" i]',
+        '#main footer button[title*="Attach" i]',
+        '#main footer button[title*="Lampirkan" i]',
+        '#main footer span[data-icon="plus-rounded"]',
+        '#main footer span[data-icon="plus"]',
+        '#main footer span[data-icon="clip"]',
+        '#main footer span[data-icon="attach-menu-plus"]'
+      ];
+      for (const sel of attachSelectors) {
+        const btn = document.querySelector(sel);
+        if (btn) {
+          const rect = btn.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            clickOnce(btn);
+            await sleep(550);
+            break;
+          }
+        }
+      }
+    }
+
+    docInputs = findDocumentFileInputs();
+    for (let i = 0; i < docInputs.length; i++) {
+      if (isPreviewOpen()) break;
+      if (setInputFiles(docInputs[i], dt.files)) {
         if (await waitForPreviewAndSend(3500)) {
+          closeAttachMenuIfOpen();
+          return { ok: true };
+        }
+      }
+    }
+    closeAttachMenuIfOpen();
+
+    // Strategy 4: synthetic drag & drop onto #main (then #main footer)
+    const dropTargets = [document.querySelector('#main'), document.querySelector('#main footer')].filter(Boolean);
+    for (const target of dropTargets) {
+      try {
+        target.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        if (await waitForPreviewAndSend(3000)) {
           return { ok: true };
         }
       } catch {
@@ -838,7 +969,7 @@ const { ipcRenderer } = require('electron');
       }
     }
 
-    return { ok: false, message: 'Gagal melampirkan file .txt di WA Web (tombol lampiran/kirim tidak merespons).' };
+    return { ok: false, message: 'Gagal melampirkan file .txt di WA Web (preview dokumen tidak muncul).' };
   }
 
   let reportSendBusy = false;

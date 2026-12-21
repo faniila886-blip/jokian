@@ -525,7 +525,7 @@ class WaWebHostManager(
 
         val timeoutRunnable = Runnable {
             pendingReportCallbacks.remove(requestId)?.let {
-                it(WaReportSendResult(ok = false, message = "Timeout menunggu WA Web mengirim laporan (25 detik)."))
+                it(WaReportSendResult(ok = false, message = "Timeout menunggu WA Web mengirim laporan (40 detik)."))
             }
         }
 
@@ -547,7 +547,7 @@ class WaWebHostManager(
                 return@runOnMain
             }
 
-            mainHandler.postDelayed(timeoutRunnable, 25_000L)
+            mainHandler.postDelayed(timeoutRunnable, 40_000L)
             val js = buildSendWaReportJs(
                 requestId = requestId,
                 groupName = cleanGroup,
@@ -618,11 +618,19 @@ class WaWebHostManager(
       try { target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true })); } catch (e) {}
       target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 0 }));
       target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 0 }));
-      if (typeof target.click === 'function') target.click();
       return true;
     } catch (e) {
       try { el.click(); return true; } catch (e2) { return false; }
     }
+  }
+
+  function clickOnce(el) {
+    if (!el) return false;
+    var target = el.closest('button, [role="button"]') || el;
+    try {
+      if (typeof target.click === 'function') { target.click(); return true; }
+    } catch (e) {}
+    return clickEl(target, true);
   }
 
   function isLoggedIn() {
@@ -863,6 +871,18 @@ class WaWebHostManager(
     composer.focus();
     await sleep(120);
 
+    if ((composer.textContent || '').trim().length > 0) {
+      try {
+        var sel = window.getSelection();
+        var range = document.createRange();
+        range.selectNodeContents(composer);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand('delete', false, null);
+      } catch (e) {}
+      await sleep(100);
+    }
+
     var inserted = false;
     try {
       var dt = new DataTransfer();
@@ -885,39 +905,95 @@ class WaWebHostManager(
 
     await sleep(320);
     var btn = findSendBtn(false);
-    if (btn) clickEl(btn);
+    if (btn) clickOnce(btn);
     else composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-    await sleep(600);
+    await sleep(650);
     return { ok: true };
   }
 
-  function pickDocInput() {
+  function findDocInputs() {
     var inputs = Array.prototype.slice.call(document.querySelectorAll('input[type="file"]'));
-    if (inputs.length === 0) return null;
+    var scored = [];
     for (var i = 0; i < inputs.length; i++) {
       var acc = String(inputs[i].getAttribute('accept') || '').trim().toLowerCase();
-      if (!acc || acc === '*/*' || acc === '*' || acc.indexOf('text/') >= 0 || acc.indexOf('.txt') >= 0) return inputs[i];
+      var score = 0;
+      if (!acc || acc === '*/*' || acc === '*') score = 100;
+      else if (acc.indexOf('.txt') >= 0 || acc.indexOf('text/plain') >= 0 || acc.indexOf('text/') >= 0) score = 90;
+      else if (acc.indexOf('application/') >= 0) score = 70;
+      else if (acc.indexOf('image/') >= 0 && acc.indexOf('*') < 0) score = -10;
+      if (score >= 0) scored.push({ inp: inputs[i], score: score });
     }
-    for (var j = 0; j < inputs.length; j++) {
-      var a2 = String(inputs[j].getAttribute('accept') || '').trim().toLowerCase();
-      if (!(a2.indexOf('image/') >= 0 && a2.indexOf('*') < 0)) return inputs[j];
+    scored.sort(function(a, b) { return b.score - a.score; });
+    var out = [];
+    for (var j = 0; j < scored.length; j++) out.push(scored[j].inp);
+    return out;
+  }
+
+  function setInputFiles(inp, fileList) {
+    if (!inp) return false;
+    try {
+      var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'files');
+      if (desc && desc.set) desc.set.call(inp, fileList); else inp.files = fileList;
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    } catch (e) {
+      try { inp.files = fileList; inp.dispatchEvent(new Event('change', { bubbles: true })); return true; } catch (e2) { return false; }
     }
-    return inputs[0];
+  }
+
+  function findPreviewSendBtn() {
+    var footer = document.querySelector('#main footer');
+    var side = document.querySelector('#side');
+    var sels = ['[data-testid="send"]', 'div[role="button"][aria-label*="Send" i]', 'div[role="button"][aria-label*="Kirim" i]', 'button[aria-label*="Send" i]', 'button[aria-label*="Kirim" i]', 'span[data-icon="wds-ic-send-filled"]', 'span[data-icon="send"]'];
+    for (var i = 0; i < sels.length; i++) {
+      var all = document.querySelectorAll(sels[i]);
+      for (var j = all.length - 1; j >= 0; j--) {
+        var n = all[j];
+        if ((footer && footer.contains(n)) || (side && side.contains(n))) continue;
+        var r = n.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) return n;
+      }
+    }
+    return null;
   }
 
   async function waitPreviewSend(timeoutMs) {
     var end = Date.now() + timeoutMs;
     while (Date.now() < end) {
       await sleep(250);
-      var sb = findSendBtn(true);
+      var sb = findPreviewSendBtn();
       if (sb) {
-        await sleep(350);
-        clickEl(sb);
-        await sleep(600);
+        await sleep(450);
+        clickOnce(sb);
+        var closeEnd = Date.now() + 2000;
+        while (Date.now() < closeEnd) {
+          await sleep(200);
+          if (!findPreviewSendBtn()) break;
+        }
+        await sleep(400);
         return true;
       }
     }
     return false;
+  }
+
+  function isAttachMenuVisible() {
+    var sels = ['li[data-animate-dropdown-item="true"] [data-icon*="doc" i]', '[data-icon="attach-document"]', '[data-icon="document-filled-refreshed"]', '[aria-label*="Document" i]', '[aria-label*="Dokumen" i]'];
+    for (var i = 0; i < sels.length; i++) {
+      var el = document.querySelector(sels[i]);
+      if (el) {
+        var r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) return true;
+      }
+    }
+    return false;
+  }
+
+  function closeAttachMenu() {
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+    } catch (e) {}
   }
 
   async function sendFile() {
@@ -929,29 +1005,58 @@ class WaWebHostManager(
       var dt = new DataTransfer();
       dt.items.add(file);
 
-      var attachSels = ['#main footer button[aria-label*="Attach" i]', '#main footer button[aria-label*="Lampirkan" i]', '#main footer button[title*="Attach" i]', '#main footer button[title*="Lampirkan" i]', '#main footer span[data-icon="plus"]', '#main footer span[data-icon="plus-rounded"]', '#main footer span[data-icon="clip"]', '#main footer span[data-icon="attach-menu-plus"]'];
-      for (var s = 0; s < attachSels.length; s++) {
-        var ab = document.querySelector(attachSels[s]);
-        if (ab) { clickEl(ab); await sleep(450); break; }
-      }
-      var inp = pickDocInput();
-      if (inp) {
+      // Strategy 1: paste File onto composer
+      var composer = document.querySelector('#main footer div[contenteditable="true"][role="textbox"]') || document.querySelector('#main footer [data-testid="conversation-compose-box-input"]') || document.querySelector('#main footer div[contenteditable="true"]');
+      if (composer) {
         try {
-          inp.files = dt.files;
-          inp.dispatchEvent(new Event('input', { bubbles: true }));
-          inp.dispatchEvent(new Event('change', { bubbles: true }));
-          if (await waitPreviewSend(4000)) return { ok: true };
+          composer.focus();
+          await sleep(100);
+          composer.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+          if (await waitPreviewSend(2600)) return { ok: true };
         } catch (e) {}
       }
-      var mainEl = document.querySelector('#main');
-      if (mainEl) {
+
+      // Strategy 2: already-present document input[type="file"]
+      var inps = findDocInputs();
+      for (var k = 0; k < inps.length; k++) {
+        if (findPreviewSendBtn()) break;
+        if (setInputFiles(inps[k], dt.files)) {
+          if (await waitPreviewSend(2800)) return { ok: true };
+        }
+      }
+
+      // Strategy 3: single-click attach menu, then inject into mounted document input
+      if (!isAttachMenuVisible()) {
+        var attachSels = ['#main footer button[aria-label*="Attach" i]', '#main footer button[aria-label*="Lampirkan" i]', '#main footer button[title*="Attach" i]', '#main footer button[title*="Lampirkan" i]', '#main footer span[data-icon="plus-rounded"]', '#main footer span[data-icon="plus"]', '#main footer span[data-icon="clip"]', '#main footer span[data-icon="attach-menu-plus"]'];
+        for (var s = 0; s < attachSels.length; s++) {
+          var ab = document.querySelector(attachSels[s]);
+          if (ab) {
+            var ar = ab.getBoundingClientRect();
+            if (ar.width > 0 && ar.height > 0) { clickOnce(ab); await sleep(550); break; }
+          }
+        }
+      }
+      inps = findDocInputs();
+      for (var m = 0; m < inps.length; m++) {
+        if (findPreviewSendBtn()) break;
+        if (setInputFiles(inps[m], dt.files)) {
+          if (await waitPreviewSend(3500)) { closeAttachMenu(); return { ok: true }; }
+        }
+      }
+      closeAttachMenu();
+
+      // Strategy 4: drag & drop onto #main and #main footer
+      var targets = [document.querySelector('#main'), document.querySelector('#main footer')];
+      for (var t = 0; t < targets.length; t++) {
+        if (!targets[t]) continue;
         try {
-          mainEl.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
-          mainEl.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
-          mainEl.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
-          if (await waitPreviewSend(3500)) return { ok: true };
+          targets[t].dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+          targets[t].dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+          targets[t].dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+          if (await waitPreviewSend(3000)) return { ok: true };
         } catch (e) {}
       }
+
       return { ok: false, message: 'Gagal melampirkan file .txt di WebView WA Android. Gunakan mode Teks Langsung.' };
     } catch (e) {
       return { ok: false, message: 'Lampiran file tidak didukung di WebView ini: ' + (e.message || 'error') };
