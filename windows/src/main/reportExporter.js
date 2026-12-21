@@ -231,6 +231,8 @@ async function exportTwoReportFiles({
 }
 
 module.exports = {
+  fmtStamp,
   buildStatusEntries,
+  buildStatusDataContent,
   exportTwoReportFiles
 };

@@ -208,48 +208,58 @@ object ReportExporter {
         }
     }
 
+    fun buildStatusDataText(
+        entries: List<DataStatusEntry>,
+        generatedAt: String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+    ): String {
+        val suksesList = entries.filter { it.isSuccess }
+        val gagalList = entries.filter { !it.isSuccess }
+        val sb = StringBuilder()
+        sb.appendLine("================================================================================")
+        sb.appendLine("LAPORAN STATUS DATA (SUKSES & GAGAL) - GFORM JOKI BY RICH")
+        sb.appendLine("Waktu Generate : $generatedAt")
+        sb.appendLine("Total Data     : ${entries.size} (SUKSES: ${suksesList.size} | GAGAL: ${gagalList.size})")
+        sb.appendLine("================================================================================")
+        sb.appendLine()
+
+        sb.appendLine("--- SUKSES (${suksesList.size}) ---")
+        if (suksesList.isEmpty()) {
+            sb.appendLine("(tidak ada data)")
+            sb.appendLine()
+        } else {
+            suksesList.forEachIndexed { idx, item ->
+                sb.appendLine("${idx + 1}. NAMA CSV     : ${item.csvName}")
+                sb.appendLine("   NAMA         : ${item.nama}")
+                sb.appendLine("   NO KENDARAAN : ${item.nomor}")
+                sb.appendLine("   STATUS       : ${item.statusLabel}")
+                sb.appendLine()
+            }
+        }
+
+        sb.appendLine("--- GAGAL (${gagalList.size}) ---")
+        if (gagalList.isEmpty()) {
+            sb.appendLine("(tidak ada data)")
+            sb.appendLine()
+        } else {
+            gagalList.forEachIndexed { idx, item ->
+                sb.appendLine("${idx + 1}. NAMA CSV     : ${item.csvName}")
+                sb.appendLine("   NAMA         : ${item.nama}")
+                sb.appendLine("   NO KENDARAAN : ${item.nomor}")
+                sb.appendLine("   STATUS       : ${item.statusLabel}")
+                sb.appendLine()
+            }
+        }
+        return sb.toString()
+    }
+
     private fun writeStatusDataFile(
         file: File,
         entries: List<DataStatusEntry>,
         generatedAt: String
     ) {
-        val suksesList = entries.filter { it.isSuccess }
-        val gagalList = entries.filter { !it.isSuccess }
+        val content = buildStatusDataText(entries, generatedAt)
         BufferedWriter(OutputStreamWriter(FileOutputStream(file), Charsets.UTF_8)).use { w ->
-            w.writeLine("================================================================================")
-            w.writeLine("LAPORAN STATUS DATA (SUKSES & GAGAL) - GFORM JOKI BY RICH")
-            w.writeLine("Waktu Generate : $generatedAt")
-            w.writeLine("Total Data     : ${entries.size} (SUKSES: ${suksesList.size} | GAGAL: ${gagalList.size})")
-            w.writeLine("================================================================================")
-            w.newLine()
-
-            w.writeLine("--- SUKSES (${suksesList.size}) ---")
-            if (suksesList.isEmpty()) {
-                w.writeLine("(tidak ada data)")
-                w.newLine()
-            } else {
-                suksesList.forEachIndexed { idx, item ->
-                    w.writeLine("${idx + 1}. NAMA CSV     : ${item.csvName}")
-                    w.writeLine("   NAMA         : ${item.nama}")
-                    w.writeLine("   NO KENDARAAN : ${item.nomor}")
-                    w.writeLine("   STATUS       : ${item.statusLabel}")
-                    w.newLine()
-                }
-            }
-
-            w.writeLine("--- GAGAL (${gagalList.size}) ---")
-            if (gagalList.isEmpty()) {
-                w.writeLine("(tidak ada data)")
-                w.newLine()
-            } else {
-                gagalList.forEachIndexed { idx, item ->
-                    w.writeLine("${idx + 1}. NAMA CSV     : ${item.csvName}")
-                    w.writeLine("   NAMA         : ${item.nama}")
-                    w.writeLine("   NO KENDARAAN : ${item.nomor}")
-                    w.writeLine("   STATUS       : ${item.statusLabel}")
-                    w.newLine()
-                }
-            }
+            w.write(content)
         }
     }
 

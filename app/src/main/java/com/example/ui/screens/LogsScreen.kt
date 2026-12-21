@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
@@ -40,10 +41,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ActivityLogEntity
 import com.example.data.model.ApiReportEntity
+import com.example.data.repository.WaReportSendFormat
 import com.example.engine.DataStatusEntry
 import com.example.engine.ReportExportMode
 import com.example.engine.ReportExporter
@@ -83,11 +88,18 @@ fun LogsScreen(viewModel: MainViewModel) {
     val activityLogs by viewModel.recentActivityLogs.collectAsStateWithLifecycle()
     val csvDatasets by viewModel.csvDatasets.collectAsStateWithLifecycle()
     val csvRows by viewModel.csvRows.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val isSendingWaTest by viewModel.isSendingWaTestReport.collectAsStateWithLifecycle()
 
     var sectionTab by remember { mutableStateOf("STATUS") } // STATUS, REPORTS, ACTIVITY
     var statusFilterMode by remember { mutableStateOf("ALL") } // ALL, SUKSES, GAGAL
     var filterMode by remember { mutableStateOf("ALL") }
     var showClearConfirm by remember { mutableStateOf(false) }
+
+    var waGroupInput by remember { mutableStateOf(settings.autoSendWaGroupName) }
+    LaunchedEffect(settings.autoSendWaGroupName) {
+        waGroupInput = settings.autoSendWaGroupName
+    }
 
     val statusEntries = remember(csvDatasets, csvRows) {
         ReportExporter.buildStatusEntries(csvDatasets, csvRows)
@@ -202,6 +214,30 @@ fun LogsScreen(viewModel: MainViewModel) {
                             )
                         }
                     }
+
+                    AutoSendWaReportCard(
+                        enabled = settings.autoSendWaReport,
+                        groupName = waGroupInput,
+                        selectedFormat = settings.resolvedWaReportFormat,
+                        isSendingTest = isSendingWaTest,
+                        onToggleEnabled = { viewModel.setAutoSendWaReport(it, context) },
+                        onGroupNameChange = { waGroupInput = it },
+                        onSelectFormat = { viewModel.setAutoSendWaFormat(it) },
+                        onSave = {
+                            viewModel.saveAutoSendWaConfig(
+                                groupName = waGroupInput,
+                                format = settings.resolvedWaReportFormat,
+                                context = context
+                            )
+                        },
+                        onTestSend = {
+                            viewModel.testSendWaStatusReport(
+                                groupName = waGroupInput,
+                                format = settings.resolvedWaReportFormat,
+                                context = context
+                            )
+                        }
+                    )
 
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -631,6 +667,138 @@ private fun ActivityLogRowCard(log: ActivityLogEntity) {
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f)
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AutoSendWaReportCard(
+    enabled: Boolean,
+    groupName: String,
+    selectedFormat: WaReportSendFormat,
+    isSendingTest: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+    onGroupNameChange: (String) -> Unit,
+    onSelectFormat: (WaReportSendFormat) -> Unit,
+    onSave: () -> Unit,
+    onTestSend: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (enabled) NeonEmerald.copy(alpha = 0.55f) else TerminalBorder
+        ),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "Auto-Kirim Status ke Grup WA Web",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Kirim otomatis setelah bot selesai running. Mode Teks paling stabil di WebView Android.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggleEnabled,
+                    modifier = Modifier.testTag("auto_send_wa_switch")
+                )
+            }
+
+            OutlinedTextField(
+                value = groupName,
+                onValueChange = onGroupNameChange,
+                label = { Text("Nama Grup WA Target") },
+                placeholder = { Text("simulasi") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("auto_send_wa_group_input")
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                WaReportSendFormat.entries.forEach { fmt ->
+                    val tag = when (fmt) {
+                        WaReportSendFormat.TEXT -> "auto_send_wa_fmt_text"
+                        WaReportSendFormat.FILE -> "auto_send_wa_fmt_file"
+                        WaReportSendFormat.BOTH -> "auto_send_wa_fmt_both"
+                    }
+                    FilterChip(
+                        selected = selectedFormat == fmt,
+                        onClick = { onSelectFormat(fmt) },
+                        label = { Text(fmt.shortLabel) },
+                        modifier = Modifier.testTag(tag),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ElectricCyan.copy(alpha = 0.18f),
+                            selectedLabelColor = ElectricCyan
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selectedFormat == fmt,
+                            selectedBorderColor = ElectricCyan
+                        )
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onSave,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("auto_send_wa_save_btn"),
+                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ElectricCyan)
+                ) {
+                    Text("Simpan", fontWeight = FontWeight.SemiBold)
+                }
+                Button(
+                    onClick = onTestSend,
+                    enabled = !isSendingTest,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("auto_send_wa_test_btn"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeonEmerald,
+                        contentColor = ObsidianBg
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isSendingTest) "Mengirim..." else "Tes Kirim",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
     }
 }

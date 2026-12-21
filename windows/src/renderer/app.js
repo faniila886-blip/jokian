@@ -995,6 +995,18 @@
     setInputIfIdle($('spamMaxMsInput'), settings.spamIntervalMaxMs);
     setInputIfIdle($('rowModeSelect'), settings.multiProfileRowMode);
 
+    // Auto-send WA Web report settings
+    const autoSendOn = Boolean(settings.autoSendWaReport);
+    const autoSendCheck = $('autoSendWaReportCheck');
+    if (autoSendCheck) autoSendCheck.checked = autoSendOn;
+    const autoSendLabel = $('autoSendWaToggleLabel');
+    if (autoSendLabel) {
+      autoSendLabel.textContent = autoSendOn ? 'ON' : 'OFF';
+      autoSendLabel.style.color = autoSendOn ? 'var(--emerald)' : 'var(--muted)';
+    }
+    setInputIfIdle($('autoSendWaGroupInput'), settings.autoSendWaGroupName || 'simulasi');
+    setInputIfIdle($('autoSendWaFormatSelect'), settings.autoSendWaFormat || 'TEXT');
+
     // WA Web toolbar
     $('waStatusDot').className = `dot ${state.isBurstRunning ? 'amber' : state.isWaWebConnected ? 'green' : 'amber'}`;
     $('waStatusTitle').textContent = state.isWaWebConnected ? 'WA Web • Terhubung' : 'WA Web • Login';
@@ -1555,6 +1567,41 @@
     if (confirm('Hapus semua status data (SUKSES/GAGAL), laporan respon server & log kegiatan? (Isi data CSV tetap aman, statusnya direset ke PENDING)')) {
       await api.clearAllReports();
       showToast('Status data, log & laporan respon dibersihkan');
+    }
+  });
+
+  // Auto-send WA Web report controls
+  $('autoSendWaReportCheck').addEventListener('change', async (e) => {
+    const enabled = Boolean(e.target.checked);
+    await api.updateSettings({ autoSendWaReport: enabled });
+    showToast(enabled ? 'Auto-kirim laporan WA Web: AKTIF' : 'Auto-kirim laporan WA Web: NONAKTIF');
+  });
+  $('autoSendWaFormatSelect').addEventListener('change', async (e) => {
+    await api.updateSettings({ autoSendWaFormat: e.target.value });
+  });
+  $('saveAutoSendWaBtn').addEventListener('click', async () => {
+    const groupName = String($('autoSendWaGroupInput').value || '').trim() || 'simulasi';
+    const format = $('autoSendWaFormatSelect').value || 'TEXT';
+    $('autoSendWaGroupInput').value = groupName;
+    await api.updateSettings({ autoSendWaGroupName: groupName, autoSendWaFormat: format });
+    showToast(`Pengaturan WA Web disimpan (grup: "${groupName}")`);
+  });
+  $('testSendWaReportBtn').addEventListener('click', async () => {
+    const groupName = String($('autoSendWaGroupInput').value || '').trim() || 'simulasi';
+    const format = $('autoSendWaFormatSelect').value || 'TEXT';
+    await api.updateSettings({ autoSendWaGroupName: groupName, autoSendWaFormat: format });
+    const btn = $('testSendWaReportBtn');
+    btn.disabled = true;
+    const prevText = btn.textContent;
+    btn.textContent = 'Mengirim...';
+    try {
+      const res = await api.sendStatusReportNow();
+      showToast(res?.message || (res?.ok ? 'Laporan terkirim!' : 'Gagal mengirim laporan ke WA Web.'));
+    } catch {
+      showToast('Gagal mengirim laporan ke WA Web.');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevText;
     }
   });
 

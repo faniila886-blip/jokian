@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.MutableContextWrapper
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.view.ContextThemeWrapper
 import android.view.MotionEvent
 import android.view.View
@@ -19,8 +20,20 @@ import com.example.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 
 private const val WHATSAPP_WEB_URL = "https://web.whatsapp.com/"
+
+data class WaReportSendResult(
+    val ok: Boolean,
+    val sentText: Boolean = false,
+    val sentFile: Boolean = false,
+    val message: String
+)
 
 /**
  * Non-interactive container used when the WA Web WebView is hosted invisibly
@@ -44,7 +57,8 @@ class NonInteractiveFrameLayout(context: Context) : FrameLayout(context) {
 
 private class WaWebJsBridge(
     private val onStatus: (Boolean, String) -> Unit,
-    private val onLink: (String, String) -> Unit
+    private val onLink: (String, String) -> Unit,
+    private val onReportResult: (String, Boolean, Boolean, Boolean, String) -> Unit
 ) {
     @JavascriptInterface
     fun onLoginStateChanged(loggedIn: Boolean, detail: String) {
@@ -54,6 +68,17 @@ private class WaWebJsBridge(
     @JavascriptInterface
     fun onLinkDetected(url: String, sender: String) {
         onLink(url, sender)
+    }
+
+    @JavascriptInterface
+    fun onSendReportResult(
+        requestId: String,
+        ok: Boolean,
+        sentText: Boolean,
+        sentFile: Boolean,
+        message: String
+    ) {
+        onReportResult(requestId, ok, sentText, sentFile, message)
     }
 }
 
@@ -297,6 +322,9 @@ class WaWebHostManager(
     private val _isBootstrapped = MutableStateFlow(false)
     val isBootstrapped: StateFlow<Boolean> = _isBootstrapped.asStateFlow()
 
+    private val pendingReportCallbacks = ConcurrentHashMap<String, (WaReportSendResult) -> Unit>()
+    private val reportSeq = AtomicLong(0L)
+
     private fun runOnMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             block()
@@ -332,6 +360,18 @@ class WaWebHostManager(
                     },
                     onLink = { url, sender ->
                         mainHandler.post { onRawLinkCaptured(url, sender) }
+                    },
+                    onReportResult = { reqId, ok, sentText, sentFile, msg ->
+                        mainHandler.post {
+                            pendingReportCallbacks.remove(reqId)?.invoke(
+                                WaReportSendResult(
+                                    ok = ok,
+                                    sentText = sentText,
+                                    sentFile = sentFile,
+                                    message = msg
+                                )
+                            )
+                        }
                     }
                 ),
                 "AndroidWaWeb"
@@ -467,6 +507,375 @@ class WaWebHostManager(
                 )
             }
         }
+    }
+
+    suspend fun sendStatusReportToGroup(
+        groupName: String,
+        format: String,
+        textContent: String,
+        fileName: String
+    ): WaReportSendResult = suspendCancellableCoroutine { cont ->
+        val requestId = "warpt_${System.currentTimeMillis()}_${reportSeq.incrementAndGet()}"
+        val cleanGroup = groupName.trim().ifBlank { "simulasi" }
+        val cleanFormat = format.trim().uppercase()
+        val fileBase64 = Base64.encodeToString(
+            textContent.toByteArray(Charsets.UTF_8),
+            Base64.NO_WRAP
+        )
+
+        val timeoutRunnable = Runnable {
+            pendingReportCallbacks.remove(requestId)?.let {
+                it(WaReportSendResult(ok = false, message = "Timeout menunggu WA Web mengirim laporan (25 detik)."))
+            }
+        }
+
+        pendingReportCallbacks[requestId] = { result ->
+            mainHandler.removeCallbacks(timeoutRunnable)
+            if (cont.isActive) cont.resume(result)
+        }
+        cont.invokeOnCancellation {
+            mainHandler.removeCallbacks(timeoutRunnable)
+            pendingReportCallbacks.remove(requestId)
+        }
+
+        runOnMain {
+            val wv = webView
+            if (wv == null) {
+                pendingReportCallbacks.remove(requestId)?.invoke(
+                    WaReportSendResult(ok = false, message = "WA Web belum dibuka. Buka tab WA Web dan login terlebih dahulu.")
+                )
+                return@runOnMain
+            }
+
+            mainHandler.postDelayed(timeoutRunnable, 25_000L)
+            val js = buildSendWaReportJs(
+                requestId = requestId,
+                groupName = cleanGroup,
+                format = cleanFormat,
+                textContent = textContent,
+                fileName = fileName,
+                fileBase64 = fileBase64
+            )
+            runCatching {
+                wv.onResume()
+                wv.resumeTimers()
+                wv.evaluateJavascript(js, null)
+            }.onFailure { err ->
+                mainHandler.removeCallbacks(timeoutRunnable)
+                pendingReportCallbacks.remove(requestId)?.invoke(
+                    WaReportSendResult(ok = false, message = "Gagal menjalankan script WA Web: ${err.message ?: "error"}")
+                )
+            }
+        }
+    }
+
+    private fun buildSendWaReportJs(
+        requestId: String,
+        groupName: String,
+        format: String,
+        textContent: String,
+        fileName: String,
+        fileBase64: String
+    ): String {
+        val reqJson = JSONObject.quote(requestId)
+        val groupJson = JSONObject.quote(groupName)
+        val fmtJson = JSONObject.quote(format)
+        val textJson = JSONObject.quote(textContent)
+        val fileNameJson = JSONObject.quote(fileName)
+        val fileB64Json = JSONObject.quote(fileBase64)
+        return """
+(async function() {
+  var reqId = $reqJson;
+  var groupName = $groupJson;
+  var format = $fmtJson;
+  var textContent = $textJson;
+  var fileName = $fileNameJson;
+  var fileBase64 = $fileB64Json;
+
+  function reply(ok, sentText, sentFile, message) {
+    try {
+      if (window.AndroidWaWeb && window.AndroidWaWeb.onSendReportResult) {
+        window.AndroidWaWeb.onSendReportResult(reqId, !!ok, !!sentText, !!sentFile, String(message || ''));
+      }
+    } catch (e) {}
+  }
+
+  function sleep(ms) { return new Promise(function(r) { setTimeout(r, ms); }); }
+
+  function norm(s) { return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+
+  function clickEl(el) {
+    if (!el) return false;
+    try {
+      var target = el.closest('button, [role="button"], [role="listitem"], [role="row"]') || el;
+      var rect = target.getBoundingClientRect();
+      var opts = { bubbles: true, cancelable: true, view: window, clientX: rect.left + Math.max(1, rect.width / 2), clientY: rect.top + Math.max(1, rect.height / 2) };
+      target.dispatchEvent(new MouseEvent('mousedown', opts));
+      target.dispatchEvent(new MouseEvent('mouseup', opts));
+      target.click();
+      return true;
+    } catch (e) {
+      try { el.click(); return true; } catch (e2) { return false; }
+    }
+  }
+
+  function isLoggedIn() {
+    return !!(document.querySelector('#pane-side') || document.querySelector('[data-testid="chat-list"]') || document.querySelector('[data-icon="new-chat-outline"]') || document.querySelector('[data-icon="chats-filled"]'));
+  }
+
+  function getOpenTitle() {
+    var hdr = document.querySelector('#main header');
+    if (!hdr) return '';
+    var t = hdr.querySelector('span[title], [data-testid="conversation-info-header-chat-title"]');
+    return t ? (t.getAttribute('title') || t.textContent || '').trim() : '';
+  }
+
+  function findRow(name) {
+    var target = norm(name);
+    var pane = document.querySelector('#pane-side');
+    if (!pane || !target) return null;
+    var nodes = pane.querySelectorAll('span[title]');
+    var partial = null;
+    for (var i = 0; i < nodes.length; i++) {
+      var title = norm(nodes[i].getAttribute('title'));
+      if (!title) continue;
+      var row = nodes[i].closest('[role="listitem"], [role="row"], [data-testid="cell-frame-container"]') || nodes[i];
+      if (title === target) return row;
+      if (!partial && title.indexOf(target) >= 0) partial = row;
+    }
+    return partial;
+  }
+
+  function setEditable(el, val) {
+    if (!el) return;
+    el.focus();
+    try {
+      var sel = window.getSelection();
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand('delete', false, null);
+    } catch (e) {}
+    try { document.execCommand('insertText', false, val); } catch (e) {}
+    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, data: val, inputType: 'insertText' })); } catch (e) {}
+  }
+
+  async function openGroup() {
+    var target = norm(groupName);
+    if (!target) return { ok: false, message: 'Nama grup WA kosong.' };
+    var cur = norm(getOpenTitle());
+    if (cur && (cur === target || cur.indexOf(target) >= 0)) return { ok: true };
+
+    var row = findRow(groupName);
+    if (row) {
+      clickEl(row);
+      await sleep(750);
+      if (document.querySelector('#main footer')) return { ok: true };
+    }
+
+    var searchSels = ['#side [contenteditable="true"][data-tab="3"]', '[data-testid="chat-list-search"]', '#side div[contenteditable="true"][role="textbox"]', '#side div[contenteditable="true"]'];
+    var searchEl = null;
+    for (var s = 0; s < searchSels.length; s++) {
+      var c = document.querySelector(searchSels[s]);
+      if (c) { searchEl = c; break; }
+    }
+    if (!searchEl) return { ok: false, message: 'Grup "' + groupName + '" tidak terlihat & kolom pencarian WA tidak ditemukan.' };
+
+    setEditable(searchEl, groupName);
+    var end = Date.now() + 2800;
+    while (Date.now() < end) {
+      await sleep(250);
+      row = findRow(groupName);
+      if (row) break;
+    }
+    if (!row) {
+      setEditable(searchEl, '');
+      return { ok: false, message: 'Grup "' + groupName + '" tidak ditemukan di WA Web.' };
+    }
+
+    clickEl(row);
+    var openEnd = Date.now() + 3000;
+    while (Date.now() < openEnd) {
+      await sleep(200);
+      var ot = norm(getOpenTitle());
+      if (document.querySelector('#main footer div[contenteditable="true"]') && (ot === target || ot.indexOf(target) >= 0 || Date.now() > openEnd - 800)) break;
+    }
+    try {
+      var cancelBtn = document.querySelector('#side button[aria-label*="Cancel" i], #side button[aria-label*="Batal" i], #side span[data-icon="x-alt"]');
+      if (cancelBtn) clickEl(cancelBtn);
+    } catch (e) {}
+    await sleep(300);
+    return document.querySelector('#main') ? { ok: true } : { ok: false, message: 'Gagal membuka grup "' + groupName + '".' };
+  }
+
+  function findSendBtn(outsideFooter) {
+    var sels = ['[data-testid="send"]', 'button[data-testid="compose-btn-send"]', 'button[aria-label*="Send" i]', 'button[aria-label*="Kirim" i]', '[role="button"][aria-label*="Send" i]', '[role="button"][aria-label*="Kirim" i]', 'span[data-icon="send"]', 'span[data-icon="wds-ic-send-filled"]'];
+    if (outsideFooter) {
+      var footer = document.querySelector('#main footer');
+      for (var i = 0; i < sels.length; i++) {
+        var all = document.querySelectorAll(sels[i]);
+        for (var j = 0; j < all.length; j++) {
+          if (footer && footer.contains(all[j])) continue;
+          var r = all[j].getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) return all[j];
+        }
+      }
+    }
+    var root = document.querySelector('#main footer') || document;
+    for (var k = 0; k < sels.length; k++) {
+      var n = root.querySelector(sels[k]);
+      if (n) {
+        var nr = n.getBoundingClientRect();
+        if (nr.width > 0 && nr.height > 0) return n;
+      }
+    }
+    return null;
+  }
+
+  async function sendText() {
+    var composer = document.querySelector('#main footer div[contenteditable="true"][role="textbox"]') || document.querySelector('#main footer [data-testid="conversation-compose-box-input"]') || document.querySelector('#main footer div[contenteditable="true"]');
+    if (!composer) return { ok: false, message: 'Kolom pesan WA Web tidak ditemukan.' };
+    composer.focus();
+    await sleep(120);
+
+    var inserted = false;
+    try {
+      var dt = new DataTransfer();
+      dt.setData('text/plain', textContent);
+      composer.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      await sleep(220);
+      if ((composer.textContent || '').trim().length > 0) inserted = true;
+    } catch (e) {}
+
+    if (!inserted) {
+      var lines = String(textContent || '').split(/\r?\n/);
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i]) { try { document.execCommand('insertText', false, lines[i]); } catch (e) {} }
+        if (i < lines.length - 1) {
+          composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: true, bubbles: true, cancelable: true }));
+        }
+      }
+      try { composer.dispatchEvent(new InputEvent('input', { bubbles: true })); } catch (e) {}
+    }
+
+    await sleep(320);
+    var btn = findSendBtn(false);
+    if (btn) clickEl(btn);
+    else composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    await sleep(600);
+    return { ok: true };
+  }
+
+  function pickDocInput() {
+    var inputs = Array.prototype.slice.call(document.querySelectorAll('input[type="file"]'));
+    if (inputs.length === 0) return null;
+    for (var i = 0; i < inputs.length; i++) {
+      var acc = String(inputs[i].getAttribute('accept') || '').trim().toLowerCase();
+      if (!acc || acc === '*/*' || acc === '*' || acc.indexOf('text/') >= 0 || acc.indexOf('.txt') >= 0) return inputs[i];
+    }
+    for (var j = 0; j < inputs.length; j++) {
+      var a2 = String(inputs[j].getAttribute('accept') || '').trim().toLowerCase();
+      if (!(a2.indexOf('image/') >= 0 && a2.indexOf('*') < 0)) return inputs[j];
+    }
+    return inputs[0];
+  }
+
+  async function waitPreviewSend(timeoutMs) {
+    var end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      await sleep(250);
+      var sb = findSendBtn(true);
+      if (sb) {
+        await sleep(350);
+        clickEl(sb);
+        await sleep(600);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function sendFile() {
+    try {
+      var bin = atob(fileBase64 || '');
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      var file = new File([bytes], fileName || 'laporan_status_data.txt', { type: 'text/plain;charset=utf-8' });
+      var dt = new DataTransfer();
+      dt.items.add(file);
+
+      var attachSels = ['#main footer button[aria-label*="Attach" i]', '#main footer button[aria-label*="Lampirkan" i]', '#main footer button[title*="Attach" i]', '#main footer button[title*="Lampirkan" i]', '#main footer span[data-icon="plus"]', '#main footer span[data-icon="plus-rounded"]', '#main footer span[data-icon="clip"]', '#main footer span[data-icon="attach-menu-plus"]'];
+      for (var s = 0; s < attachSels.length; s++) {
+        var ab = document.querySelector(attachSels[s]);
+        if (ab) { clickEl(ab); await sleep(450); break; }
+      }
+      var inp = pickDocInput();
+      if (inp) {
+        try {
+          inp.files = dt.files;
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          inp.dispatchEvent(new Event('change', { bubbles: true }));
+          if (await waitPreviewSend(4000)) return { ok: true };
+        } catch (e) {}
+      }
+      var mainEl = document.querySelector('#main');
+      if (mainEl) {
+        try {
+          mainEl.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+          mainEl.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+          mainEl.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+          if (await waitPreviewSend(3500)) return { ok: true };
+        } catch (e) {}
+      }
+      return { ok: false, message: 'Gagal melampirkan file .txt di WebView WA Android. Gunakan mode Teks Langsung.' };
+    } catch (e) {
+      return { ok: false, message: 'Lampiran file tidak didukung di WebView ini: ' + (e.message || 'error') };
+    }
+  }
+
+  try {
+    if (window.__gformWaReportBusy) {
+      reply(false, false, false, 'Pengiriman laporan WA sebelumnya masih berlangsung.');
+      return;
+    }
+    window.__gformWaReportBusy = true;
+    if (!isLoggedIn()) {
+      reply(false, false, false, 'WA Web belum login.');
+      return;
+    }
+    var openRes = await openGroup();
+    if (!openRes.ok) {
+      reply(false, false, false, openRes.message);
+      return;
+    }
+    var wantText = (format === 'TEXT' || format === 'BOTH');
+    var wantFile = (format === 'FILE' || format === 'BOTH');
+    var sentText = false;
+    var sentFile = false;
+    var errs = [];
+    if (wantText) {
+      var tr = await sendText();
+      if (tr.ok) sentText = true; else errs.push(tr.message);
+    }
+    if (wantFile) {
+      if (sentText) await sleep(500);
+      var fr = await sendFile();
+      if (fr.ok) sentFile = true; else errs.push(fr.message);
+    }
+    var ok = (wantText ? sentText : true) && (wantFile ? sentFile : true) && (sentText || sentFile);
+    var parts = [];
+    if (sentText) parts.push('teks');
+    if (sentFile) parts.push('file .txt');
+    var msg = ok ? ('Terkirim (' + parts.join(' + ') + ') ke grup "' + groupName + '".') : (errs.join(' | ') || 'Gagal mengirim ke grup "' + groupName + '".');
+    reply(ok, sentText, sentFile, msg);
+  } catch (err) {
+    reply(false, false, false, String(err && err.message ? err.message : 'Error mengirim ke WA Web'));
+  } finally {
+    window.__gformWaReportBusy = false;
+  }
+})();
+""".trimIndent()
     }
 
     fun reload() {

@@ -47,6 +47,12 @@ enum class WaLinkSourceMode(
     )
 }
 
+enum class WaReportSendFormat(val label: String, val shortLabel: String) {
+    TEXT(label = "Teks Langsung", shortLabel = "Teks"),
+    FILE(label = "File .txt", shortLabel = "File .txt"),
+    BOTH(label = "Keduanya (Teks + .txt)", shortLabel = "Keduanya")
+}
+
 data class AppSettings(
     val isWatcherArmed: Boolean = false,
     val spamMode: Boolean = false, // Mode Ngengkel (20x/300ms -> 50x retry)
@@ -66,6 +72,9 @@ data class AppSettings(
     val spamNormalRetryMax: Int = 50,
     val compressPhotoEnabled: Boolean = true,
     val isDarkTheme: Boolean = true,
+    val autoSendWaReport: Boolean = false,
+    val autoSendWaGroupName: String = "simulasi",
+    val autoSendWaFormat: String = WaReportSendFormat.TEXT.name,
     val lastFormUrl: String = "",
     val lastHrefMatched: String = "",
     val lastCsvFileName: String = "",
@@ -87,6 +96,10 @@ data class AppSettings(
 
     val usesWaWebSource: Boolean
         get() = resolvedLinkSource == WaLinkSourceMode.WA_WEB || resolvedLinkSource == WaLinkSourceMode.BOTH
+
+    val resolvedWaReportFormat: WaReportSendFormat
+        get() = WaReportSendFormat.entries.firstOrNull { it.name == autoSendWaFormat }
+            ?: WaReportSendFormat.TEXT
 }
 
 class SettingsStore(private val context: Context) {
@@ -111,6 +124,9 @@ class SettingsStore(private val context: Context) {
         val SPAM_RETRY_MAX = intPreferencesKey("spam_retry_max")
         val COMPRESS_PHOTO = booleanPreferencesKey("compress_photo")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
+        val AUTO_SEND_WA_REPORT = booleanPreferencesKey("auto_send_wa_report")
+        val AUTO_SEND_WA_GROUP_NAME = stringPreferencesKey("auto_send_wa_group_name")
+        val AUTO_SEND_WA_FORMAT = stringPreferencesKey("auto_send_wa_format")
         val LAST_FORM_URL = stringPreferencesKey("last_form_url")
         val LAST_HREF_MATCHED = stringPreferencesKey("last_href_matched")
         val LAST_CSV_FILENAME = stringPreferencesKey("last_csv_filename")
@@ -142,6 +158,9 @@ class SettingsStore(private val context: Context) {
             spamNormalRetryMax = (prefs[Keys.SPAM_RETRY_MAX] ?: 50).coerceAtLeast(1),
             compressPhotoEnabled = prefs[Keys.COMPRESS_PHOTO] ?: true,
             isDarkTheme = prefs[Keys.DARK_THEME] ?: true,
+            autoSendWaReport = prefs[Keys.AUTO_SEND_WA_REPORT] ?: false,
+            autoSendWaGroupName = prefs[Keys.AUTO_SEND_WA_GROUP_NAME]?.takeIf { it.isNotBlank() } ?: "simulasi",
+            autoSendWaFormat = prefs[Keys.AUTO_SEND_WA_FORMAT] ?: WaReportSendFormat.TEXT.name,
             lastFormUrl = prefs[Keys.LAST_FORM_URL] ?: "",
             lastHrefMatched = prefs[Keys.LAST_HREF_MATCHED] ?: "",
             lastCsvFileName = prefs[Keys.LAST_CSV_FILENAME] ?: "",
@@ -235,5 +254,26 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setLastCsvImportUrl(url: String) {
         context.dataStore.edit { it[Keys.LAST_CSV_IMPORT_URL] = url.trim() }
+    }
+
+    suspend fun setAutoSendWaReport(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_SEND_WA_REPORT] = enabled }
+    }
+
+    suspend fun setAutoSendWaGroupName(groupName: String) {
+        val clean = groupName.trim().ifBlank { "simulasi" }
+        context.dataStore.edit { it[Keys.AUTO_SEND_WA_GROUP_NAME] = clean }
+    }
+
+    suspend fun setAutoSendWaFormat(format: WaReportSendFormat) {
+        context.dataStore.edit { it[Keys.AUTO_SEND_WA_FORMAT] = format.name }
+    }
+
+    suspend fun setAutoSendWaConfig(groupName: String, format: WaReportSendFormat) {
+        val clean = groupName.trim().ifBlank { "simulasi" }
+        context.dataStore.edit {
+            it[Keys.AUTO_SEND_WA_GROUP_NAME] = clean
+            it[Keys.AUTO_SEND_WA_FORMAT] = format.name
+        }
     }
 }

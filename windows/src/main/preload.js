@@ -61,6 +61,7 @@ contextBridge.exposeInMainWorld('gformApi', {
   reloadWaWeb: () => ipcRenderer.invoke('wa-web:reload'),
   resetWaWebSession: () => ipcRenderer.invoke('wa-web:reset-session'),
   triggerWaWebScan: () => ipcRenderer.invoke('wa-web:scan'),
+  sendStatusReportNow: () => ipcRenderer.invoke('wa-web:send-status-report-now'),
 
   // Overlay & Window
   toggleOverlay: () => ipcRenderer.invoke('overlay:toggle'),

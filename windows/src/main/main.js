@@ -101,6 +101,35 @@ function updateTrayTooltip(snapshot) {
   tray.setToolTip(`GForm Joki by Rich • ${status} • ${wa}`);
 }
 
+const pendingWaReportRequests = new Map();
+let waReportSeq = 0;
+
+function sendWaWebReport(payload) {
+  return new Promise((resolve) => {
+    if (!waWebContents || waWebContents.isDestroyed()) {
+      resolve({ ok: false, sentText: false, sentFile: false, message: 'WA Web belum aktif. Buka tab WA Web terlebih dahulu.' });
+      return;
+    }
+    const requestId = `warpt_${Date.now()}_${++waReportSeq}`;
+    const timer = setTimeout(() => {
+      pendingWaReportRequests.delete(requestId);
+      resolve({ ok: false, sentText: false, sentFile: false, message: 'Timeout menunggu WA Web mengirim laporan (25 detik).' });
+    }, 25000);
+    pendingWaReportRequests.set(requestId, (res) => {
+      clearTimeout(timer);
+      resolve(res);
+    });
+    try {
+      waWebContents.setBackgroundThrottling(false);
+      waWebContents.send('wa-web:send-report', { ...payload, requestId });
+    } catch (err) {
+      clearTimeout(timer);
+      pendingWaReportRequests.delete(requestId);
+      resolve({ ok: false, sentText: false, sentFile: false, message: String(err?.message || 'Gagal mengirim perintah ke WA Web.') });
+    }
+  });
+}
+
 function triggerWaWebScan() {
   if (waWebContents && !waWebContents.isDestroyed()) {
     try {
@@ -353,6 +382,19 @@ function registerIpcHandlers() {
   ipcMain.on('wa-web:link', (_ev, payload) => {
     if (payload?.url) {
       coordinator?.onWaWebRawLink(payload.url, payload.sender || 'WA Web');
+    }
+  });
+  ipcMain.on('wa-web:send-report-result', (_ev, payload) => {
+    const reqId = payload?.requestId;
+    if (reqId && pendingWaReportRequests.has(reqId)) {
+      const done = pendingWaReportRequests.get(reqId);
+      pendingWaReportRequests.delete(reqId);
+      done({
+        ok: Boolean(payload?.ok),
+        sentText: Boolean(payload?.sentText),
+        sentFile: Boolean(payload?.sentFile),
+        message: String(payload?.message || '')
+      });
     }
   });
 
@@ -859,6 +901,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('wa-web:scan', () => { triggerWaWebScan(); return { ok: true }; });
+  ipcMain.handle('wa-web:send-status-report-now', () => coordinator.sendStatusReportViaWaWeb(true));
 
   // Overlay & Window controls
   ipcMain.handle('overlay:toggle', () => { toggleOverlayWindow(); return { ok: true }; });
@@ -895,6 +938,7 @@ if (gotLock) {
     appIcon = loadAppIcon();
     store = new LocalStore(app.getPath('userData'));
     coordinator = new AutomationCoordinator(store, broadcastState, triggerWaWebScan, app.getVersion());
+    coordinator.setWaReportSender(sendWaWebReport);
     registerIpcHandlers();
     createTray();
     createMainWindow();

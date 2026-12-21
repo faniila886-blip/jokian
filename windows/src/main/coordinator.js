@@ -8,6 +8,7 @@ const { PhotoCompressor } = require('./photoCompressor');
 const { GoogleFormApiEngine } = require('./formEngine');
 const csvParser = require('./csvParser');
 const { inspectCsvSource, downloadCsvItem } = require('./csvLinkImporter');
+const { fmtStamp, buildStatusEntries, buildStatusDataContent } = require('./reportExporter');
 
 function pad(n, w = 2) {
   return String(n).padStart(w, '0');
@@ -51,6 +52,7 @@ class AutomationCoordinator {
     this.lastClipboardText = '';
     this.clipboardTimer = null;
     this.broadcastTimer = null;
+    this.waReportSender = null;
 
     const osName = process.platform === 'linux' ? 'Linux' : process.platform === 'darwin' ? 'macOS' : 'Windows';
     const verTag = this.appVersion ? ` v${this.appVersion}` : '';
@@ -554,6 +556,17 @@ class AutomationCoordinator {
           '😢 MISI GAGAL (semua profile gagal/form tutup)! Single-Run selesai, bot berhenti otomatis.'
         );
       }
+
+      const shouldAutoSendReport =
+        Boolean(this.store.getSettings().autoSendWaReport) &&
+        results.length > 0 &&
+        !(this.stoppedByUser && successCount === 0);
+
+      if (shouldAutoSendReport) {
+        setTimeout(() => {
+          this.sendStatusReportViaWaWeb(false).catch(() => {});
+        }, 450);
+      }
     } catch (err) {
       this.botMoodState = 'SAD';
       this.lastMissionSummary = `ERROR • ${String(err?.message || 'Gagal').slice(0, 40)}`;
@@ -564,6 +577,58 @@ class AutomationCoordinator {
       this.store.updateSettings({ isWatcherArmed: false });
       this.scheduleBroadcast(true);
     }
+  }
+
+  setWaReportSender(fn) {
+    this.waReportSender = typeof fn === 'function' ? fn : null;
+  }
+
+  async sendStatusReportViaWaWeb(isManualTest = false) {
+    const settings = this.store.getSettings();
+    const groupName = String(settings.autoSendWaGroupName || 'simulasi').trim() || 'simulasi';
+    const rawFmt = String(settings.autoSendWaFormat || 'TEXT').toUpperCase();
+    const format = (rawFmt === 'FILE' || rawFmt === 'BOTH') ? rawFmt : 'TEXT';
+
+    if (!this.waReportSender) {
+      const msg = 'Pengirim laporan WA Web belum siap.';
+      this.appendLog('WARN', `[Auto-WA] ${msg}`);
+      return { ok: false, message: msg };
+    }
+    if (!this.isWaWebConnected) {
+      const msg = `WA Web belum login/terhubung. Laporan tidak terkirim ke grup "${groupName}".`;
+      this.appendLog('WARN', `[Auto-WA] ${msg}`);
+      return { ok: false, message: msg };
+    }
+
+    const entries = buildStatusEntries(this.store.getCsvDatasets(), this.store.getCsvRows());
+    if (entries.length === 0) {
+      const msg = 'Belum ada data berstatus SUKSES/GAGAL untuk dikirim ke WA Web.';
+      if (isManualTest) this.appendLog('WARN', `[Auto-WA] ${msg}`);
+      return { ok: false, message: msg };
+    }
+
+    const textContent = buildStatusDataContent(entries);
+    const fileName = `laporan_status_data_${fmtStamp()}.txt`;
+    const fileBase64 = Buffer.from(textContent, 'utf8').toString('base64');
+
+    const fmtLabel = format === 'BOTH' ? 'Teks + File .txt' : format === 'FILE' ? 'File .txt' : 'Teks';
+    this.appendLog('INFO', `[Auto-WA] ${isManualTest ? 'Tes kirim' : 'Mengirim otomatis'} laporan status (${fmtLabel}, ${entries.length} data) ke grup "${groupName}"...`);
+
+    const res = await this.waReportSender({
+      groupName,
+      format,
+      textContent,
+      fileName,
+      fileBase64
+    });
+
+    if (res?.ok) {
+      this.appendLog('OK', `[Auto-WA] ${res.message || `Laporan terkirim ke grup "${groupName}".`}`);
+    } else {
+      this.appendLog('WARN', `[Auto-WA] ${res?.message || `Gagal mengirim laporan ke grup "${groupName}".`}`);
+    }
+    this.scheduleBroadcast(true);
+    return res;
   }
 
   // CSV Helpers

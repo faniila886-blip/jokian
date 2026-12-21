@@ -326,6 +326,35 @@
                 <button id="logTabReportsBtn" class="chip" data-log-tab="reports">Respon Server (0)</button>
               </div>
 
+              <div class="card" style="padding: 12px 14px; background: var(--surface-2, rgba(255,255,255,0.03));">
+                <div class="card-header" style="margin-bottom: 8px;">
+                  <div>
+                    <div class="card-title" style="font-size: 13px;">Auto-Kirim Status Data ke Grup WA Web</div>
+                    <div class="card-sub">Setelah bot selesai running, kirim laporan status data ke grup WA Web yang sudah login</div>
+                  </div>
+                  <label class="toggle-line" style="gap: 8px;">
+                    <span id="autoSendWaToggleLabel" style="font-size: 11px; font-weight: 700;">OFF</span>
+                    <input id="autoSendWaReportCheck" type="checkbox" />
+                  </label>
+                </div>
+                <div class="row-wrap" style="align-items: flex-end;">
+                  <div class="grow" style="min-width: 180px;">
+                    <label class="field-label" for="autoSendWaGroupInput">Nama Grup WA Target</label>
+                    <input id="autoSendWaGroupInput" class="input" type="text" placeholder="simulasi" />
+                  </div>
+                  <div style="min-width: 170px;">
+                    <label class="field-label" for="autoSendWaFormatSelect">Format Laporan</label>
+                    <select id="autoSendWaFormatSelect" class="select">
+                      <option value="TEXT">Teks Langsung</option>
+                      <option value="FILE">File .txt</option>
+                      <option value="BOTH">Keduanya (Teks + .txt)</option>
+                    </select>
+                  </div>
+                  <button id="saveAutoSendWaBtn" class="btn btn-cyan btn-sm">Simpan</button>
+                  <button id="testSendWaReportBtn" class="btn btn-emerald btn-sm">Tes Kirim</button>
+                </div>
+              </div>
+
               <div id="logStatusPane" style="display: flex; flex-direction: column; gap: 10px;">
                 <div class="row-wrap">
                   <button id="statusFilterAllBtn" class="chip active-cyan" data-status-filter="ALL">Semua (0)</button>

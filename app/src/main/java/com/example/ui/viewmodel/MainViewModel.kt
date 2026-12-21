@@ -18,6 +18,7 @@ import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
 import com.example.data.repository.AppSettings
 import com.example.data.repository.WaLinkSourceMode
+import com.example.data.repository.WaReportSendFormat
 import com.example.engine.AccountBackupHelper
 import com.example.engine.AccountImportMode
 import com.example.engine.AccountImportParseResult
@@ -1196,6 +1197,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Status data, respon server & log dibersihkan",
                     Toast.LENGTH_SHORT
                 ).show()
+            }
+        }
+    }
+
+    private val _isSendingWaTestReport = MutableStateFlow(false)
+    val isSendingWaTestReport: StateFlow<Boolean> = _isSendingWaTestReport.asStateFlow()
+
+    fun setAutoSendWaReport(enabled: Boolean, context: Context? = null) {
+        val appContext = context?.applicationContext
+        viewModelScope.launch {
+            settingsStore.setAutoSendWaReport(enabled)
+            if (appContext != null) {
+                Toast.makeText(
+                    appContext,
+                    if (enabled) "Auto-kirim laporan WA Web: AKTIF" else "Auto-kirim laporan WA Web: NONAKTIF",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun setAutoSendWaFormat(format: WaReportSendFormat) {
+        viewModelScope.launch { settingsStore.setAutoSendWaFormat(format) }
+    }
+
+    fun saveAutoSendWaConfig(
+        groupName: String,
+        format: WaReportSendFormat,
+        context: Context? = null
+    ) {
+        val clean = groupName.trim().ifBlank { "simulasi" }
+        val appContext = context?.applicationContext
+        viewModelScope.launch {
+            settingsStore.setAutoSendWaConfig(clean, format)
+            if (appContext != null) {
+                Toast.makeText(
+                    appContext,
+                    "Pengaturan WA Web disimpan (grup: \"$clean\")",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun testSendWaStatusReport(
+        groupName: String,
+        format: WaReportSendFormat,
+        context: Context
+    ) {
+        if (_isSendingWaTestReport.value) return
+        val clean = groupName.trim().ifBlank { "simulasi" }
+        val appContext = context.applicationContext
+        _isSendingWaTestReport.value = true
+        viewModelScope.launch {
+            try {
+                settingsStore.setAutoSendWaConfig(clean, format)
+                val result = coordinator.sendStatusReportToWaWeb(isManualTest = true)
+                Toast.makeText(appContext, result.message, Toast.LENGTH_LONG).show()
+            } finally {
+                _isSendingWaTestReport.value = false
             }
         }
     }

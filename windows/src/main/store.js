@@ -26,6 +26,9 @@ const DEFAULT_SETTINGS = {
   compressPhotoEnabled: true,
   isDarkTheme: true,
   minimizeToTray: true,
+  autoSendWaReport: false,
+  autoSendWaGroupName: 'simulasi',
+  autoSendWaFormat: 'TEXT', // 'TEXT' | 'FILE' | 'BOTH'
   lastFormUrl: '',
   lastHrefMatched: '',
   lastCsvFileName: '',

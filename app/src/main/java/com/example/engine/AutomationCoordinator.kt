@@ -8,6 +8,7 @@ import com.example.data.repository.MultiProfileRowMode
 import com.example.data.repository.SettingsStore
 import com.example.data.repository.VeloRepository
 import com.example.data.repository.WaLinkSourceMode
+import com.example.data.repository.WaReportSendFormat
 import com.example.service.PermissionHelper
 import com.example.service.WhatsAppScreenWatcherService
 import kotlinx.coroutines.CancellationException
@@ -20,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -639,6 +641,14 @@ class AutomationCoordinator(
                         "😢 MISI GAGAL (semua profile gagal/form tutup)! Single-Run selesai, bot berhenti otomatis."
                     )
                 }
+
+                val currentSettings = settingsStore.settingsFlow.first()
+                if (currentSettings.autoSendWaReport && results.isNotEmpty() && !(stoppedByUser.get() && !anySuccess)) {
+                    scope.launch {
+                        delay(450L)
+                        sendStatusReportToWaWeb(isManualTest = false)
+                    }
+                }
             } catch (ce: CancellationException) {
                 _botMoodState.value = BotMoodState.IDLE
                 throw ce
@@ -657,6 +667,49 @@ class AutomationCoordinator(
                 }
             }
         }
+    }
+
+    suspend fun sendStatusReportToWaWeb(isManualTest: Boolean = false): WaReportSendResult {
+        val currentSettings = settingsStore.settingsFlow.first()
+        val groupName = currentSettings.autoSendWaGroupName.trim().ifBlank { "simulasi" }
+        val format = currentSettings.resolvedWaReportFormat
+
+        if (!_isWaWebConnected.value) {
+            val msg = "WA Web belum login/terhubung. Laporan tidak terkirim ke grup \"$groupName\"."
+            appendLog("WARN", "[Auto-WA] $msg")
+            return WaReportSendResult(ok = false, message = msg)
+        }
+
+        val datasets = repository.getCsvDatasetsOnce()
+        val rows = repository.getCsvRowsOnce()
+        val entries = ReportExporter.buildStatusEntries(datasets, rows)
+        if (entries.isEmpty()) {
+            val msg = "Belum ada data berstatus SUKSES/GAGAL untuk dikirim ke WA Web."
+            if (isManualTest) appendLog("WARN", "[Auto-WA] $msg")
+            return WaReportSendResult(ok = false, message = msg)
+        }
+
+        val textContent = ReportExporter.buildStatusDataText(entries)
+        val stamp = SimpleDateFormat("yyyy-MM-dd'T'HH-mm-ss", Locale.US).format(Date())
+        val fileName = "laporan_status_data_$stamp.txt"
+
+        appendLog(
+            "INFO",
+            "[Auto-WA] ${if (isManualTest) "Tes kirim" else "Mengirim otomatis"} laporan status (${format.shortLabel}, ${entries.size} data) ke grup \"$groupName\"..."
+        )
+
+        val result = waWebHost.sendStatusReportToGroup(
+            groupName = groupName,
+            format = format.name,
+            textContent = textContent,
+            fileName = fileName
+        )
+
+        appendLog(
+            if (result.ok) "OK" else "WARN",
+            "[Auto-WA] ${result.message}"
+        )
+        return result
     }
 
     private fun updateProfileState(profile: BrowserProfile, transform: (ProfileRunState) -> ProfileRunState) {
