@@ -38,8 +38,8 @@ jobs:
 
       - name: Install runner dependencies
         run: |
-          npm install --no-save --no-audit --no-fund cheerio
-          npm install --no-save --no-audit --no-fund sharp || echo "sharp optional; fallback ke ukuran foto asli"
+          npm install --no-save --no-audit --no-fund cheerio@1.0.0 sharp || npm install --no-save --no-audit --no-fund cheerio@1.0.0
+          node -e "require('cheerio'); console.log('cheerio OK');"
 
       - name: Run GForm Beta Cloud Runner
         env:

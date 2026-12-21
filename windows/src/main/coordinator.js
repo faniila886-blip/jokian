@@ -804,10 +804,13 @@ class AutomationCoordinator {
 
       const deadline = Date.now() + 5 * 60 * 1000;
       let etag = '';
+      let statusEtag = '';
+      let pollTick = 0;
       let cloudResult = null;
       while (Date.now() < deadline && !this.stoppedByUser) {
         await new Promise((r) => setTimeout(r, 1500));
         if (this.stoppedByUser) break;
+        pollTick++;
         try {
           const poll = await this.githubClient.pollResult(settings, sessionId, etag);
           if (poll.etag) etag = poll.etag;
@@ -817,6 +820,47 @@ class AutomationCoordinator {
           }
         } catch {
           // retry next tick
+        }
+
+        if (pollTick % 2 === 0 && !this.stoppedByUser) {
+          let failDetail = '';
+          try {
+            const st = await this.githubClient.pollStatus(settings, statusEtag);
+            if (!st.notModified && st.data) {
+              if (st.etag) statusEtag = st.etag;
+              if (st.data.sessionId === sessionId) {
+                if (st.data.runId && !runId) {
+                  runId = String(st.data.runId);
+                  this.githubRunId = runId;
+                }
+                if (st.data.state === 'ERROR' || st.data.state === 'TIMEOUT' || st.data.state === 'STOPPED') {
+                  failDetail = String(st.data.detail || st.data.state);
+                }
+              }
+            }
+          } catch {
+            // ignore status poll error
+          }
+          if (failDetail) {
+            throw new Error(`Runner GitHub berhenti: ${failDetail}`);
+          }
+
+          if (runId) {
+            const runInfo = await this.githubClient.getRunStatus(settings, runId);
+            if (runInfo && runInfo.status === 'completed') {
+              try {
+                const finalPoll = await this.githubClient.pollResult(settings, sessionId, '');
+                if (finalPoll.ready && finalPoll.data) {
+                  cloudResult = finalPoll.data;
+                  break;
+                }
+              } catch {
+                // ignore
+              }
+              const reason = runInfo.conclusion || 'completed';
+              throw new Error(`GitHub Actions selesai lebih awal (${reason}) tanpa hasil. Cek log Actions di GitHub (Run ID: ${runId}).`);
+            }
+          }
         }
       }
 
@@ -937,6 +981,20 @@ class AutomationCoordinator {
       this.githubStatusDetail = msg;
       this.botMoodState = 'SAD';
       this.lastMissionSummary = `CLOUD ERROR • ${msg.slice(0, 38)}`;
+      const errStates = { ...this.profileStates };
+      for (const a of assignments) {
+        errStates[a.profile.id] = {
+          ...(errStates[a.profile.id] || {
+            profileId: a.profile.id,
+            profileName: a.profile.name,
+            profileEmail: a.profile.googleEmail
+          }),
+          phase: 'ERROR',
+          stepLabel: 'CLOUD GAGAL',
+          lastMessage: msg.slice(0, 90)
+        };
+      }
+      this.profileStates = errStates;
       this.appendLog('ERR', `[BETA GitHub] ${msg}`);
     } finally {
       this.githubSessionId = '';

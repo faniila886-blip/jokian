@@ -466,6 +466,23 @@ class GithubRunnerClient(
         }
     }
 
+    suspend fun getRunStatus(settings: AppSettings, runId: String): Pair<String, String>? = withContext(Dispatchers.IO) {
+        val cfg = normalizeConfig(settings)
+        if (!cfg.ok || runId.isBlank()) return@withContext null
+        runCatching {
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/${cfg.owner}/${cfg.repo}/actions/runs/${encodeRef(runId)}")
+                .withGithubHeaders(cfg.token)
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                val json = JSONObject(res.body?.string().orEmpty().ifBlank { "{}" })
+                json.optString("status", "") to json.optString("conclusion", "")
+            }
+        }.getOrNull()
+    }
+
     private suspend fun wipeSessionSafe(cfg: GithubRunnerConfig, sessionId: String, reason: String) {
         runCatching {
             putJsonFileInternal(

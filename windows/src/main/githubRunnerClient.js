@@ -310,6 +310,26 @@ class GithubRunnerClient {
     return { notModified: false, ready: false, etag: res.etag, data: null };
   }
 
+  async getRunStatus(settings, runId) {
+    const cfg = normalizeConfig(settings);
+    if (!cfg.ok || !runId) return null;
+    try {
+      const res = await fetch(
+        `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/actions/runs/${encodeURIComponent(runId)}`,
+        { headers: ghHeaders(cfg.token) }
+      );
+      if (!res.ok) return null;
+      const data = await res.json();
+      return {
+        status: String(data?.status || ''),
+        conclusion: String(data?.conclusion || ''),
+        htmlUrl: String(data?.html_url || '')
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async wipeSessionSafe(cfg, sessionId, reason = 'stopped') {
     try {
       await this.putJsonFile(cfg, 'runner/session.json', {

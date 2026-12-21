@@ -883,10 +883,13 @@ class AutomationCoordinator(
 
             val deadline = System.currentTimeMillis() + 5L * 60L * 1000L
             var etag = ""
+            var statusEtag = ""
+            var pollTick = 0
             var cloudResult: org.json.JSONObject? = null
             while (System.currentTimeMillis() < deadline && !stoppedByUser.get()) {
                 delay(1500L)
                 if (stoppedByUser.get()) break
+                pollTick++
                 runCatching {
                     val poll = githubRunnerClient.pollResult(settings, sessionId, etag)
                     if (poll.etag.isNotBlank()) etag = poll.etag
@@ -895,6 +898,47 @@ class AutomationCoordinator(
                     }
                 }
                 if (cloudResult != null) break
+
+                if (pollTick % 2 == 0 && !stoppedByUser.get()) {
+                    var failDetail = ""
+                    runCatching {
+                        val st = githubRunnerClient.pollStatus(settings, statusEtag)
+                        if (!st.notModified && st.data != null) {
+                            if (st.etag.isNotBlank()) statusEtag = st.etag
+                            if (st.data.optString("sessionId", "") == sessionId) {
+                                val rid = st.data.optString("runId", "")
+                                if (rid.isNotBlank() && runId.isBlank()) {
+                                    runId = rid
+                                    githubRunId = rid
+                                }
+                                val stVal = st.data.optString("state", "")
+                                if (stVal == "ERROR" || stVal == "TIMEOUT" || stVal == "STOPPED") {
+                                    failDetail = st.data.optString("detail", stVal).ifBlank { stVal }
+                                }
+                            }
+                        }
+                    }
+                    if (failDetail.isNotBlank()) {
+                        throw IllegalStateException("Runner GitHub berhenti: $failDetail")
+                    }
+
+                    if (runId.isNotBlank()) {
+                        val runInfo = githubRunnerClient.getRunStatus(settings, runId)
+                        if (runInfo != null && runInfo.first == "completed") {
+                            runCatching {
+                                val finalPoll = githubRunnerClient.pollResult(settings, sessionId, "")
+                                if (!finalPoll.notModified && !finalPoll.notFound && finalPoll.data != null) {
+                                    cloudResult = finalPoll.data
+                                }
+                            }
+                            if (cloudResult != null) break
+                            val reason = runInfo.second.ifBlank { "completed" }
+                            throw IllegalStateException(
+                                "GitHub Actions selesai lebih awal ($reason) tanpa hasil. Cek log Actions di GitHub (Run ID: $runId)."
+                            )
+                        }
+                    }
+                }
             }
 
             if (stoppedByUser.get()) {
@@ -1041,6 +1085,15 @@ class AutomationCoordinator(
             _githubStatusDetail.value = msg
             _botMoodState.value = BotMoodState.SAD
             _lastMissionSummary.value = "CLOUD ERROR • ${msg.take(36)}"
+            assignments.forEach { a ->
+                updateProfileState(a.profile) {
+                    it.copy(
+                        phase = RunPhase.ERROR,
+                        stepLabel = "CLOUD GAGAL",
+                        lastMessage = msg.take(80)
+                    )
+                }
+            }
             appendLog("ERR", "[BETA GitHub] $msg")
         } finally {
             githubSessionId = ""
