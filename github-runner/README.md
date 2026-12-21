@@ -29,6 +29,10 @@ Folder ini adalah paket **standalone** untuk menjalankan tembak API Google Form 
    - **Max Menit**: mis. `120` (batas aman kuota; runner tetap mati otomatis begitu bot selesai!)
 6. Klik **Simpan**, lalu klik **Tes Koneksi** untuk memastikan repo terbaca sebagai **PRIVATE** dan workflow ditemukan.
 
+## Mode Cepat Real-Time (Opsional, Rekomendasi)
+
+Agar jeda kirim sinyal `FIRE` turun dari ~2–5 detik menjadi **~100–300 ms** tanpa commit GitHub bolak-balik, deploy relay gratis di folder **`cloudflare-relay/`**, lalu tambahkan **Actions Secret** `RELAY_SECRET` di repo private ini dan isi **Relay URL + Relay Secret** di aplikasi.
+
 ## Catatan Penggunaan & Hemat Kuota
 
 - Saat **Mulai Watch** ditekan (mode BETA ON), aplikasi langsung menyalakan runner di GitHub agar **pre-warmed** (menghindari delay cold start 5–30 detik) dan mendownload foto (dari link Google Drive/URL publik/akses cookie).

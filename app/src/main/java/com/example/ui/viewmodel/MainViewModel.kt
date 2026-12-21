@@ -1275,11 +1275,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         workflowFile: String,
         token: String,
         maxMinutes: Int,
+        relayUrl: String = "",
+        relaySecret: String = "",
         context: Context? = null
     ) {
         val appContext = context?.applicationContext
         viewModelScope.launch {
-            settingsStore.setGithubRunnerConfig(owner, repo, branch, workflowFile, token, maxMinutes)
+            settingsStore.setGithubRunnerConfig(owner, repo, branch, workflowFile, token, maxMinutes, relayUrl, relaySecret)
             settingsStore.setGithubBetaEnabled(enabled)
             if (appContext != null) {
                 Toast.makeText(
@@ -1298,11 +1300,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         workflowFile: String,
         token: String,
         maxMinutes: Int,
+        relayUrl: String = "",
+        relaySecret: String = "",
         context: Context? = null
     ) {
         val appContext = context?.applicationContext
         viewModelScope.launch {
-            settingsStore.setGithubRunnerConfig(owner, repo, branch, workflowFile, token, maxMinutes)
+            settingsStore.setGithubRunnerConfig(owner, repo, branch, workflowFile, token, maxMinutes, relayUrl, relaySecret)
             if (appContext != null) {
                 Toast.makeText(appContext, "Pengaturan GitHub Runner disimpan", Toast.LENGTH_SHORT).show()
             }
@@ -1316,6 +1320,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         workflowFile: String,
         token: String,
         maxMinutes: Int,
+        relayUrl: String = "",
+        relaySecret: String = "",
         context: Context
     ) {
         if (_isTestingGithubRunner.value) return
@@ -1323,7 +1329,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isTestingGithubRunner.value = true
         viewModelScope.launch {
             try {
-                settingsStore.setGithubRunnerConfig(owner, repo, branch, workflowFile, token, maxMinutes)
+                settingsStore.setGithubRunnerConfig(owner, repo, branch, workflowFile, token, maxMinutes, relayUrl, relaySecret)
                 val res = coordinator.testGithubConnection()
                 Toast.makeText(appContext, res.message, Toast.LENGTH_LONG).show()
             } finally {

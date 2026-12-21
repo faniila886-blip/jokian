@@ -207,6 +207,16 @@
                 <button id="saveGithubConfigBtn" class="btn btn-cyan btn-sm">Simpan</button>
                 <button id="testGithubConnBtn" class="btn btn-emerald btn-sm">Tes Koneksi</button>
               </div>
+              <div class="grid-2" style="margin-top: 8px;">
+                <div>
+                  <label class="field-label" for="githubRelayUrlInput">Relay URL (Opsional, Real-Time)</label>
+                  <input id="githubRelayUrlInput" class="input mono" placeholder="https://gform-beta-relay.xxx.workers.dev" autocomplete="off" />
+                </div>
+                <div>
+                  <label class="field-label" for="githubRelaySecretInput">Relay Secret</label>
+                  <input id="githubRelaySecretInput" class="input mono" type="password" placeholder="Sama dengan secret RELAY_SECRET di Cloudflare &amp; GitHub" autocomplete="off" />
+                </div>
+              </div>
             </div>
 
             <div class="grid-2">

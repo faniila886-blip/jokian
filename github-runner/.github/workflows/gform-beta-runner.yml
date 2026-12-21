@@ -36,10 +36,21 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Cache runner dependencies
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: runner-node-deps-v2-${{ runner.os }}
+
       - name: Install runner dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
-          npm install --no-save --no-audit --no-fund cheerio@1.0.0 sharp || npm install --no-save --no-audit --no-fund cheerio@1.0.0
-          node -e "require('cheerio'); console.log('cheerio OK');"
+          npm install --no-save --no-audit --no-fund cheerio@1.0.0 ws sharp || npm install --no-save --no-audit --no-fund cheerio@1.0.0 ws
+          node -e "require('cheerio'); require('ws'); console.log('deps OK');"
+
+      - name: Verify runner dependencies
+        run: node -e "require('cheerio'); require('ws'); console.log('deps verified');"
 
       - name: Run GForm Beta Cloud Runner
         env:
@@ -49,6 +60,8 @@ jobs:
           RUNNER_BRANCH: ${{ github.ref_name }}
           SESSION_ID: ${{ inputs.session_id }}
           MAX_MINUTES: ${{ inputs.max_minutes }}
+          RELAY_URL: ${{ vars.RELAY_URL }}
+          RELAY_SECRET: ${{ secrets.RELAY_SECRET }}
         run: node runner/cloudRunner.js
 
       - name: Cleanup session data (selalu dijalankan)

@@ -82,6 +82,8 @@ data class AppSettings(
     val githubWorkflowFile: String = "gform-beta-runner.yml",
     val githubToken: String = "",
     val githubMaxMinutes: Int = 120,
+    val githubRelayUrl: String = "",
+    val githubRelaySecret: String = "",
     val lastFormUrl: String = "",
     val lastHrefMatched: String = "",
     val lastCsvFileName: String = "",
@@ -141,6 +143,8 @@ class SettingsStore(private val context: Context) {
         val GITHUB_WORKFLOW_FILE = stringPreferencesKey("github_workflow_file")
         val GITHUB_TOKEN = stringPreferencesKey("github_token")
         val GITHUB_MAX_MINUTES = intPreferencesKey("github_max_minutes")
+        val GITHUB_RELAY_URL = stringPreferencesKey("github_relay_url")
+        val GITHUB_RELAY_SECRET = stringPreferencesKey("github_relay_secret")
         val LAST_FORM_URL = stringPreferencesKey("last_form_url")
         val LAST_HREF_MATCHED = stringPreferencesKey("last_href_matched")
         val LAST_CSV_FILENAME = stringPreferencesKey("last_csv_filename")
@@ -182,6 +186,8 @@ class SettingsStore(private val context: Context) {
             githubWorkflowFile = prefs[Keys.GITHUB_WORKFLOW_FILE]?.takeIf { it.isNotBlank() } ?: "gform-beta-runner.yml",
             githubToken = prefs[Keys.GITHUB_TOKEN] ?: "",
             githubMaxMinutes = (prefs[Keys.GITHUB_MAX_MINUTES] ?: 120).coerceIn(5, 350),
+            githubRelayUrl = prefs[Keys.GITHUB_RELAY_URL] ?: "",
+            githubRelaySecret = prefs[Keys.GITHUB_RELAY_SECRET] ?: "",
             lastFormUrl = prefs[Keys.LAST_FORM_URL] ?: "",
             lastHrefMatched = prefs[Keys.LAST_HREF_MATCHED] ?: "",
             lastCsvFileName = prefs[Keys.LAST_CSV_FILENAME] ?: "",
@@ -308,7 +314,9 @@ class SettingsStore(private val context: Context) {
         branch: String,
         workflowFile: String,
         token: String,
-        maxMinutes: Int
+        maxMinutes: Int,
+        relayUrl: String = "",
+        relaySecret: String = ""
     ) {
         context.dataStore.edit {
             it[Keys.GITHUB_OWNER] = owner.trim()
@@ -317,6 +325,8 @@ class SettingsStore(private val context: Context) {
             it[Keys.GITHUB_WORKFLOW_FILE] = workflowFile.trim().ifBlank { "gform-beta-runner.yml" }
             it[Keys.GITHUB_TOKEN] = token.trim()
             it[Keys.GITHUB_MAX_MINUTES] = maxMinutes.coerceIn(5, 350)
+            it[Keys.GITHUB_RELAY_URL] = relayUrl.trim().trimEnd('/')
+            it[Keys.GITHUB_RELAY_SECRET] = relaySecret.trim()
         }
     }
 }

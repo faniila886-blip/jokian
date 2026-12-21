@@ -11,11 +11,21 @@ try {
   sharp = null;
 }
 
+let WebSocketClient = null;
+try {
+  WebSocketClient = require('ws');
+} catch {
+  WebSocketClient = null;
+}
+
 const TOKEN = String(process.env.GITHUB_TOKEN || '').trim();
 const REPO = String(process.env.GITHUB_REPOSITORY || '').trim();
 const BRANCH = String(process.env.RUNNER_BRANCH || 'main').trim() || 'main';
 const RUN_ID = String(process.env.GITHUB_RUN_ID || '').trim();
 const SESSION_ID = String(process.env.SESSION_ID || '').trim();
+const ENV_RELAY_URL = String(process.env.RELAY_URL || '').trim().replace(/\/+$/, '');
+const RELAY_SECRET = String(process.env.RELAY_SECRET || '').trim();
+let activeRelayUrl = ENV_RELAY_URL;
 const RAW_MAX_MIN = Number(process.env.MAX_MINUTES || 120);
 const MAX_MINUTES = Number.isFinite(RAW_MAX_MIN) ? Math.min(350, Math.max(5, Math.round(RAW_MAX_MIN))) : 120;
 
@@ -1270,6 +1280,132 @@ function buildCompactResult(baseObj, reports, logs) {
   return payload;
 }
 
+function buildRelayWsUrl(baseUrl, sessionId) {
+  const clean = String(baseUrl || '').trim().replace(/\/+$/, '');
+  const wsBase = clean.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  return `${wsBase}/ws?sessionId=${encodeURIComponent(sessionId)}&role=runner`;
+}
+
+async function postRelayJson(baseUrl, pathName, payload) {
+  const url = `${String(baseUrl).replace(/\/+$/, '')}${pathName}?sessionId=${encodeURIComponent(SESSION_ID)}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${RELAY_SECRET}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(payload)
+  });
+  return res.ok;
+}
+
+async function runWithRelay({ relayUrl, assignments, settings, prewarmPromise }) {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + MAX_MINUTES * 60 * 1000;
+    let settled = false;
+    let activeWs = null;
+    let pingTimer = null;
+    let reconnectTimer = null;
+    let timeoutTimer = null;
+
+    const cleanupTimers = () => {
+      if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+    };
+
+    const finish = (outcome) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      resolve({ ...outcome, ws: activeWs });
+    };
+
+    const sendWsJson = (obj) => {
+      if (activeWs && activeWs.readyState === 1) {
+        try {
+          activeWs.send(JSON.stringify(obj));
+          return true;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    };
+
+    const connect = () => {
+      if (settled) return;
+      if (Date.now() >= deadline) {
+        finish({ cmd: null, timedOut: true, sendWsJson });
+        return;
+      }
+      const wsUrl = buildRelayWsUrl(relayUrl, SESSION_ID);
+      const ws = new WebSocketClient(wsUrl, {
+        headers: { Authorization: `Bearer ${RELAY_SECRET}` }
+      });
+      activeWs = ws;
+
+      ws.on('open', () => {
+        safeLog('OK', 'Terhubung ke Real-Time Relay (WebSocket aktif, jeda instan).');
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          sendWsJson({ type: 'PING', ts: Date.now() });
+        }, 20000);
+        prewarmPromise.then((prewarmedPhotos) => {
+          if (settled) return;
+          const st = {
+            type: 'STATUS',
+            sessionId: SESSION_ID,
+            state: 'STANDBY',
+            runId: RUN_ID,
+            profileCount: assignments.length,
+            prewarmedPhotos,
+            maxMinutes: MAX_MINUTES,
+            relayActive: true,
+            updatedAt: Date.now()
+          };
+          if (!sendWsJson(st)) {
+            postRelayJson(relayUrl, '/status', st).catch(() => {});
+          }
+          safeLog('OK', `STANDBY REAL-TIME aktif (${assignments.length} profile, ${prewarmedPhotos} foto pre-warmed).`);
+        }).catch(() => {});
+      });
+
+      ws.on('message', (raw) => {
+        try {
+          const msg = JSON.parse(String(raw || ''));
+          if (!msg || msg.type !== 'COMMAND') return;
+          if (msg.sessionId !== SESSION_ID) return;
+          if (msg.action === 'STOP') {
+            finish({ cmd: { action: 'STOP' }, timedOut: false, sendWsJson });
+          } else if (msg.action === 'FIRE' && msg.url && String(msg.url).trim()) {
+            finish({ cmd: msg, timedOut: false, sendWsJson });
+          }
+        } catch {
+          // ignore malformed message
+        }
+      });
+
+      ws.on('error', (err) => {
+        safeLog('WARN', `WebSocket relay error sementara: ${err?.message || 'error'}`);
+      });
+
+      ws.on('close', () => {
+        if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+        if (!settled) {
+          reconnectTimer = setTimeout(connect, 800);
+        }
+      });
+    };
+
+    timeoutTimer = setTimeout(() => {
+      finish({ cmd: null, timedOut: true, sendWsJson });
+    }, Math.max(1000, deadline - Date.now()));
+
+    connect();
+  });
+}
+
 async function main() {
   if (!TOKEN || !REPO || !SESSION_ID) {
     safeLog('ERR', 'Variabel lingkungan GITHUB_TOKEN, GITHUB_REPOSITORY, atau SESSION_ID tidak lengkap.');
@@ -1299,67 +1435,110 @@ async function main() {
 
   const assignments = session.assignments;
   const settings = session.settings || {};
+  const relayUrl = String(ENV_RELAY_URL || session.relayUrl || '').trim().replace(/\/+$/, '');
+  activeRelayUrl = relayUrl;
+  const useRelay = Boolean(relayUrl && RELAY_SECRET && WebSocketClient);
+
   safeLog('INFO', `Memulai pre-warm foto untuk ${assignments.length} profile...`);
+  const prewarmPromise = (async () => {
+    let prewarmedPhotos = 0;
+    await Promise.all(assignments.map(async (a) => {
+      try {
+        const src = a?.row?.fotoKendaraan;
+        if (!src || !String(src).trim()) return;
+        const ck = extractCookiesFromProfile(a.profile).fullCookieHeader;
+        const p = await getOrDownloadPhoto(src, ck, settings.compressPhotoEnabled !== false);
+        if (p) prewarmedPhotos++;
+      } catch {
+        // ignore pre-warm errors; execution will retry
+      }
+    }));
+    return prewarmedPhotos;
+  })();
 
-  let prewarmedPhotos = 0;
-  await Promise.all(assignments.map(async (a) => {
-    try {
-      const src = a?.row?.fotoKendaraan;
-      if (!src || !String(src).trim()) return;
-      const ck = extractCookiesFromProfile(a.profile).fullCookieHeader;
-      const p = await getOrDownloadPhoto(src, ck, settings.compressPhotoEnabled !== false);
-      if (p) prewarmedPhotos++;
-    } catch {
-      // ignore pre-warm errors; execution will retry
-    }
-  }));
-
-  await writeStatus('STANDBY', {
-    profileCount: assignments.length,
-    prewarmedPhotos,
-    maxMinutes: MAX_MINUTES
-  });
-  safeLog('OK', `STANDBY aktif (${assignments.length} profile, ${prewarmedPhotos} foto pre-warmed). Menunggu perintah FIRE...`);
-
-  const deadline = Date.now() + MAX_MINUTES * 60 * 1000;
-  let lastEtag = '';
   let fireCmd = null;
+  let relayWs = null;
+  let sendWsJsonFn = null;
 
-  while (Date.now() < deadline) {
-    try {
-      const res = await getJsonFile(COMMAND_PATH, lastEtag);
-      if (!res.notModified && !res.notFound) {
-        lastEtag = res.etag || lastEtag;
-        const cmd = res.data;
-        if (cmd && cmd.sessionId === SESSION_ID) {
-          if (cmd.action === 'STOP') {
-            safeLog('WARN', 'Perintah STOP diterima. Menghentikan runner untuk menghemat kuota.');
-            await writeStatus('STOPPED');
-            await wipeSessionFile();
-            return;
-          }
-          if (cmd.action === 'FIRE' && cmd.url && String(cmd.url).trim()) {
-            fireCmd = cmd;
-            break;
+  if (useRelay) {
+    safeLog('INFO', 'Mode REAL-TIME RELAY aktif (WebSocket). Membuka koneksi ke relay...');
+    const relayOutcome = await runWithRelay({ relayUrl, assignments, settings, prewarmPromise });
+    relayWs = relayOutcome.ws;
+    sendWsJsonFn = relayOutcome.sendWsJson;
+
+    if (relayOutcome.timedOut) {
+      safeLog('WARN', `Timeout ${MAX_MINUTES} menit tercapai. Runner berhenti otomatis.`);
+      await postRelayJson(relayUrl, '/status', { type: 'STATUS', sessionId: SESSION_ID, state: 'TIMEOUT', runId: RUN_ID, updatedAt: Date.now() }).catch(() => {});
+      await wipeSessionFile();
+      try { relayWs?.close(1000, 'timeout'); } catch { /* ignore */ }
+      return;
+    }
+    if (relayOutcome.cmd?.action === 'STOP') {
+      safeLog('WARN', 'Perintah STOP diterima via relay. Menghentikan runner untuk hemat kuota.');
+      await postRelayJson(relayUrl, '/status', { type: 'STATUS', sessionId: SESSION_ID, state: 'STOPPED', runId: RUN_ID, updatedAt: Date.now() }).catch(() => {});
+      await wipeSessionFile();
+      try { relayWs?.close(1000, 'stopped'); } catch { /* ignore */ }
+      return;
+    }
+    fireCmd = relayOutcome.cmd;
+  } else {
+    const prewarmedPhotos = await prewarmPromise;
+    await writeStatus('STANDBY', {
+      profileCount: assignments.length,
+      prewarmedPhotos,
+      maxMinutes: MAX_MINUTES
+    });
+    safeLog('OK', `STANDBY aktif (${assignments.length} profile, ${prewarmedPhotos} foto pre-warmed). Menunggu perintah FIRE...`);
+
+    const deadline = Date.now() + MAX_MINUTES * 60 * 1000;
+    let lastEtag = '';
+
+    while (Date.now() < deadline) {
+      try {
+        const res = await getJsonFile(COMMAND_PATH, lastEtag);
+        if (!res.notModified && !res.notFound) {
+          lastEtag = res.etag || lastEtag;
+          const cmd = res.data;
+          if (cmd && cmd.sessionId === SESSION_ID) {
+            if (cmd.action === 'STOP') {
+              safeLog('WARN', 'Perintah STOP diterima. Menghentikan runner untuk menghemat kuota.');
+              await writeStatus('STOPPED');
+              await wipeSessionFile();
+              return;
+            }
+            if (cmd.action === 'FIRE' && cmd.url && String(cmd.url).trim()) {
+              fireCmd = cmd;
+              break;
+            }
           }
         }
+      } catch (err) {
+        safeLog('WARN', `Poll command sementara gagal: ${err.message}`);
       }
-    } catch (err) {
-      safeLog('WARN', `Poll command sementara gagal: ${err.message}`);
+      await sleep(POLL_INTERVAL_MS);
     }
-    await sleep(POLL_INTERVAL_MS);
+
+    if (!fireCmd) {
+      safeLog('WARN', `Timeout ${MAX_MINUTES} menit tercapai. Runner berhenti otomatis.`);
+      await writeStatus('TIMEOUT');
+      await wipeSessionFile();
+      return;
+    }
   }
 
-  if (!fireCmd) {
-    safeLog('WARN', `Timeout ${MAX_MINUTES} menit tercapai. Runner berhenti otomatis.`);
-    await writeStatus('TIMEOUT');
-    await wipeSessionFile();
-    return;
-  }
+  // Wait briefly for pre-warmed photos to finish if FIRE arrived immediately
+  await prewarmPromise.catch(() => 0);
 
   const formUrl = String(fireCmd.url).trim();
   safeLog('INFO', `Perintah FIRE diterima! Mengeksekusi ${assignments.length} profile serentak...`);
-  await writeStatus('FIRING');
+  if (useRelay) {
+    const firingMsg = { type: 'STATUS', sessionId: SESSION_ID, state: 'FIRING', runId: RUN_ID, updatedAt: Date.now() };
+    if (!sendWsJsonFn || !sendWsJsonFn(firingMsg)) {
+      postRelayJson(relayUrl, '/status', firingMsg).catch(() => {});
+    }
+  } else {
+    await writeStatus('FIRING');
+  }
 
   const tStart = Date.now();
   const reports = [];
@@ -1371,6 +1550,7 @@ async function main() {
   const totalDurationMs = Date.now() - tStart;
 
   const resultPayload = buildCompactResult({
+    type: 'RESULT',
     sessionId: SESSION_ID,
     completedAt: Date.now(),
     formUrl,
@@ -1381,15 +1561,46 @@ async function main() {
     results
   }, reports, logs);
 
-  await putJsonFile(RESULT_PATH, resultPayload, `chore: runner result ${okCount}/${results.length}`);
-  await writeStatus('DONE', { okCount, totalCount: results.length, durationMs: totalDurationMs });
+  let deliveredViaRelay = false;
+  if (useRelay) {
+    try {
+      deliveredViaRelay = await postRelayJson(relayUrl, '/result', resultPayload);
+    } catch {
+      deliveredViaRelay = false;
+    }
+    if (!deliveredViaRelay && sendWsJsonFn) {
+      deliveredViaRelay = sendWsJsonFn(resultPayload);
+    }
+  }
+
+  if (!deliveredViaRelay) {
+    await putJsonFile(RESULT_PATH, resultPayload, `chore: runner result ${okCount}/${results.length}`);
+    await writeStatus('DONE', { okCount, totalCount: results.length, durationMs: totalDurationMs });
+  } else {
+    const doneMsg = { type: 'STATUS', sessionId: SESSION_ID, state: 'DONE', runId: RUN_ID, okCount, totalCount: results.length, durationMs: totalDurationMs, updatedAt: Date.now() };
+    if (!sendWsJsonFn || !sendWsJsonFn(doneMsg)) {
+      await postRelayJson(relayUrl, '/status', doneMsg).catch(() => {});
+    }
+  }
+
+  try { relayWs?.close(1000, 'done'); } catch { /* ignore */ }
   await wipeSessionFile();
-  safeLog('OK', `Selesai (${okCount}/${results.length} sukses, ${totalDurationMs}ms). Runner keluar untuk hemat kuota.`);
+  safeLog('OK', `Selesai (${okCount}/${results.length} sukses, ${totalDurationMs}ms, via=${deliveredViaRelay ? 'RELAY' : 'GITHUB'}). Runner keluar untuk hemat kuota.`);
 }
 
 main()
   .catch(async (err) => {
     safeLog('ERR', `Fatal runner error: ${err?.message || 'unknown'}`);
+    if (activeRelayUrl && RELAY_SECRET) {
+      await postRelayJson(activeRelayUrl, '/status', {
+        type: 'STATUS',
+        sessionId: SESSION_ID,
+        state: 'ERROR',
+        runId: RUN_ID,
+        detail: String(err?.message || 'Fatal error').slice(0, 120),
+        updatedAt: Date.now()
+      }).catch(() => {});
+    }
     await writeStatus('ERROR', { detail: String(err?.message || 'Fatal error').slice(0, 120) });
     await wipeSessionFile();
     process.exit(1);

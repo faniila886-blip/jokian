@@ -469,31 +469,51 @@ class AutomationCoordinator(
     private fun startCloudStatusPoller(sessionId: String) {
         stopCloudStatusPoller()
         githubStatusJob = scope.launch(Dispatchers.IO) {
+            var tick = 0
             while (githubSessionId == sessionId && !_isBurstRunning.value && !stoppedByUser.get()) {
                 delay(2500L)
                 if (githubSessionId != sessionId || _isBurstRunning.value || stoppedByUser.get()) break
+                tick++
                 runCatching {
                     val settings = settingsStore.settingsFlow.first()
-                    val poll = githubRunnerClient.pollStatus(settings, githubStatusEtag)
-                    if (poll.notModified || poll.data == null) return@runCatching
-                    if (poll.etag.isNotBlank()) githubStatusEtag = poll.etag
-                    if (poll.data.optString("sessionId", "") != sessionId) return@runCatching
-                    val rid = poll.data.optString("runId", "")
+                    val cfg = githubRunnerClient.normalizeConfig(settings)
+                    var statusJson: org.json.JSONObject? = null
+                    var viaRelay = false
+
+                    if (cfg.hasRelay) {
+                        val rStatus = githubRunnerClient.getRelayStatus(settings, sessionId)
+                        if (rStatus != null && rStatus.optString("sessionId", "") == sessionId) {
+                            statusJson = rStatus
+                            viaRelay = true
+                        }
+                    }
+
+                    if (statusJson == null && (!cfg.hasRelay || tick % 3 == 0)) {
+                        val poll = githubRunnerClient.pollStatus(settings, githubStatusEtag)
+                        if (!poll.notModified && poll.data != null && poll.data.optString("sessionId", "") == sessionId) {
+                            if (poll.etag.isNotBlank()) githubStatusEtag = poll.etag
+                            statusJson = poll.data
+                        }
+                    }
+
+                    val data = statusJson ?: return@runCatching
+                    val rid = data.optString("runId", "")
                     if (rid.isNotBlank()) githubRunId = rid
-                    when (poll.data.optString("state", "")) {
+                    when (data.optString("state", "")) {
                         "STANDBY" -> {
                             _githubRunnerState.value = GithubRunnerState.STANDBY
-                            val pCount = poll.data.optInt("profileCount", 0)
-                            val wCount = poll.data.optInt("prewarmedPhotos", 0)
-                            _githubStatusDetail.value = "Siap di GitHub ($pCount profile, $wCount foto pre-warmed)"
+                            val pCount = data.optInt("profileCount", 0)
+                            val wCount = data.optInt("prewarmedPhotos", 0)
+                            val modeTag = if (viaRelay) " • REAL-TIME" else ""
+                            _githubStatusDetail.value = "Siap di GitHub$modeTag ($pCount profile, $wCount foto pre-warmed)"
                         }
                         "ERROR" -> {
                             _githubRunnerState.value = GithubRunnerState.ERROR
-                            _githubStatusDetail.value = poll.data.optString("detail", "Runner GitHub error")
+                            _githubStatusDetail.value = data.optString("detail", "Runner GitHub error")
                             stopCloudStatusPoller()
                         }
                         "TIMEOUT", "STOPPED" -> {
-                            val st = poll.data.optString("state", "")
+                            val st = data.optString("state", "")
                             _githubRunnerState.value = GithubRunnerState.IDLE
                             _githubStatusDetail.value = if (st == "TIMEOUT") "Timeout batas menit tercapai" else "Runner dihentikan"
                             githubSessionId = ""
@@ -877,9 +897,15 @@ class AutomationCoordinator(
 
             if (stoppedByUser.get()) return
 
+            val cfg = githubRunnerClient.normalizeConfig(settings)
             appendLog("WA", "[BETA GitHub] Mengirim sinyal FIRE ke cloud runner (${assignments.size} profile)...")
-            githubRunnerClient.sendFireCommand(settings, sessionId, formUrl, source)
-            _githubStatusDetail.value = "Menembak di server GitHub, menunggu hasil..."
+            val fireRes = githubRunnerClient.sendFireCommand(settings, sessionId, formUrl, source)
+            if (fireRes.via == "RELAY") {
+                appendLog("OK", "[BETA Relay] Sinyal FIRE terkirim real-time (runner terhubung: ${fireRes.delivered}).")
+                _githubStatusDetail.value = "Menembak real-time via Relay, menunggu hasil..."
+            } else {
+                _githubStatusDetail.value = "Menembak di server GitHub, menunggu hasil..."
+            }
 
             val deadline = System.currentTimeMillis() + 5L * 60L * 1000L
             var etag = ""
@@ -887,6 +913,67 @@ class AutomationCoordinator(
             var pollTick = 0
             var cloudResult: org.json.JSONObject? = null
             while (System.currentTimeMillis() < deadline && !stoppedByUser.get()) {
+                if (cfg.hasRelay) {
+                    val waitRes = githubRunnerClient.waitRelayResult(settings, sessionId, 8000L)
+                    if (stoppedByUser.get()) break
+                    if (waitRes != null) {
+                        cloudResult = waitRes
+                        break
+                    }
+                    pollTick++
+
+                    var failDetail = ""
+                    val rSt = githubRunnerClient.getRelayStatus(settings, sessionId)
+                    if (rSt != null && rSt.optString("sessionId", "") == sessionId) {
+                        val rid = rSt.optString("runId", "")
+                        if (rid.isNotBlank() && runId.isBlank()) {
+                            runId = rid
+                            githubRunId = rid
+                        }
+                        val stVal = rSt.optString("state", "")
+                        if (stVal == "ERROR" || stVal == "TIMEOUT" || stVal == "STOPPED") {
+                            failDetail = rSt.optString("detail", stVal).ifBlank { stVal }
+                        }
+                    }
+                    if (failDetail.isNotBlank()) {
+                        throw IllegalStateException("Runner GitHub berhenti: $failDetail")
+                    }
+
+                    if (pollTick % 2 == 0 || rSt == null) {
+                        runCatching {
+                            val fallbackPoll = githubRunnerClient.pollResult(settings, sessionId, etag)
+                            if (fallbackPoll.etag.isNotBlank()) etag = fallbackPoll.etag
+                            if (!fallbackPoll.notModified && !fallbackPoll.notFound && fallbackPoll.data != null) {
+                                cloudResult = fallbackPoll.data
+                            }
+                        }
+                        if (cloudResult != null) break
+                    }
+
+                    if (runId.isNotBlank()) {
+                        val runInfo = githubRunnerClient.getRunStatus(settings, runId)
+                        if (runInfo != null && runInfo.first == "completed") {
+                            val finalRelay = githubRunnerClient.waitRelayResult(settings, sessionId, 0L)
+                            if (finalRelay != null) {
+                                cloudResult = finalRelay
+                                break
+                            }
+                            runCatching {
+                                val finalPoll = githubRunnerClient.pollResult(settings, sessionId, "")
+                                if (!finalPoll.notModified && !finalPoll.notFound && finalPoll.data != null) {
+                                    cloudResult = finalPoll.data
+                                }
+                            }
+                            if (cloudResult != null) break
+                            val reason = runInfo.second.ifBlank { "completed" }
+                            throw IllegalStateException(
+                                "GitHub Actions selesai lebih awal ($reason) tanpa hasil. Cek log Actions di GitHub (Run ID: $runId)."
+                            )
+                        }
+                    }
+                    continue
+                }
+
                 delay(1500L)
                 if (stoppedByUser.get()) break
                 pollTick++

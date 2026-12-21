@@ -34,6 +34,9 @@ data class GithubRunnerConfig(
     val workflowFile: String,
     val token: String,
     val maxMinutes: Int,
+    val relayUrl: String = "",
+    val relaySecret: String = "",
+    val hasRelay: Boolean = false,
     val error: String = ""
 )
 
@@ -55,6 +58,11 @@ data class GithubDispatchResult(
     val maxMinutes: Int
 )
 
+data class GithubFireResult(
+    val via: String,
+    val delivered: Int
+)
+
 class GithubRunnerClient(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -62,6 +70,13 @@ class GithubRunnerClient(
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 ) {
+    private val relayLongPollClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(32, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val emptyJsonBody = "{}".toRequestBody(jsonMediaType)
     private val repoSafeRegex = Regex("^[a-zA-Z0-9._-]+$")
@@ -72,6 +87,9 @@ class GithubRunnerClient(
         val branch = settings.githubBranch.trim().ifBlank { "main" }
         val workflowFile = settings.githubWorkflowFile.trim().ifBlank { "gform-beta-runner.yml" }
         val token = settings.githubToken.trim()
+        val relayUrl = settings.githubRelayUrl.trim().trimEnd('/')
+        val relaySecret = settings.githubRelaySecret.trim()
+        val hasRelay = relayUrl.isNotBlank() && relaySecret.isNotBlank()
         val maxMinutes = settings.githubMaxMinutes.coerceIn(5, 350)
 
         if (owner.isBlank() || repo.isBlank() || token.isBlank()) {
@@ -83,6 +101,9 @@ class GithubRunnerClient(
                 workflowFile = workflowFile,
                 token = token,
                 maxMinutes = maxMinutes,
+                relayUrl = relayUrl,
+                relaySecret = relaySecret,
+                hasRelay = hasRelay,
                 error = "Lengkapi Owner, Nama Repo Private, dan Token (PAT) GitHub terlebih dahulu."
             )
         }
@@ -95,6 +116,9 @@ class GithubRunnerClient(
                 workflowFile = workflowFile,
                 token = token,
                 maxMinutes = maxMinutes,
+                relayUrl = relayUrl,
+                relaySecret = relaySecret,
+                hasRelay = hasRelay,
                 error = "Format Owner atau Nama Repo GitHub tidak valid."
             )
         }
@@ -105,7 +129,10 @@ class GithubRunnerClient(
             branch = branch,
             workflowFile = workflowFile,
             token = token,
-            maxMinutes = maxMinutes
+            maxMinutes = maxMinutes,
+            relayUrl = relayUrl,
+            relaySecret = relaySecret,
+            hasRelay = hasRelay
         )
     }
 
@@ -272,11 +299,23 @@ class GithubRunnerClient(
                     message = "Workflow ditemukan, tetapi file \"runner/cloudRunner.js\" belum diupload ke branch \"${cfg.branch}\"."
                 )
             }
+            var relayNote = "Mode GitHub polling"
+            if (cfg.hasRelay) {
+                val health = testRelayHealth(cfg)
+                if (!health.first) {
+                    return@withContext GithubTestResult(
+                        ok = false,
+                        isPrivate = true,
+                        message = "Repo PRIVATE OK, tetapi Real-Time Relay gagal: ${health.second}"
+                    )
+                }
+                relayNote = "Real-Time Relay OK"
+            }
             val fullName = repoInfo.optString("full_name", "${cfg.owner}/${cfg.repo}")
             GithubTestResult(
                 ok = true,
                 isPrivate = true,
-                message = "Terhubung! Repo $fullName (PRIVATE) & workflow siap digunakan."
+                message = "Terhubung! Repo $fullName (PRIVATE) & workflow siap ($relayNote)."
             )
         } catch (t: Throwable) {
             GithubTestResult(
@@ -284,6 +323,120 @@ class GithubRunnerClient(
                 isPrivate = false,
                 message = t.message ?: "Gagal terhubung ke GitHub."
             )
+        }
+    }
+
+    private fun Request.Builder.withRelayHeaders(cfg: GithubRunnerConfig): Request.Builder {
+        header("Authorization", "Bearer ${cfg.relaySecret}")
+        header("User-Agent", "gform-joki-android")
+        return this
+    }
+
+    private fun encodeQuery(value: String): String {
+        return URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    }
+
+    private fun testRelayHealth(cfg: GithubRunnerConfig): Pair<Boolean, String> {
+        return runCatching {
+            val req = Request.Builder()
+                .url("${cfg.relayUrl}/health")
+                .withRelayHeaders(cfg)
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                when (res.code) {
+                    401 -> false to "RELAY_SECRET tidak cocok (HTTP 401)."
+                    in 200..299 -> true to "Relay aktif"
+                    else -> false to "HTTP ${res.code}"
+                }
+            }
+        }.getOrElse { err ->
+            false to (err.message ?: "Relay tidak terjangkau")
+        }
+    }
+
+    private suspend fun sendRelaySignal(
+        settings: AppSettings,
+        sessionId: String,
+        action: String,
+        url: String = "",
+        source: String = "WA",
+        reason: String = ""
+    ): Pair<Boolean, Int> = withContext(Dispatchers.IO) {
+        val cfg = normalizeConfig(settings)
+        if (!cfg.hasRelay) return@withContext false to 0
+        runCatching {
+            val payload = JSONObject().apply {
+                put("sessionId", sessionId)
+                put("action", action)
+                put("url", url.trim())
+                put("source", source)
+                put("reason", reason)
+                put("firedAt", System.currentTimeMillis())
+            }
+            val req = Request.Builder()
+                .url("${cfg.relayUrl}/signal?sessionId=${encodeQuery(sessionId)}")
+                .withRelayHeaders(cfg)
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use false to 0
+                val json = JSONObject(res.body?.string().orEmpty().ifBlank { "{}" })
+                true to json.optInt("delivered", 0)
+            }
+        }.getOrDefault(false to 0)
+    }
+
+    suspend fun getRelayStatus(settings: AppSettings, sessionId: String): JSONObject? = withContext(Dispatchers.IO) {
+        val cfg = normalizeConfig(settings)
+        if (!cfg.hasRelay || sessionId.isBlank()) return@withContext null
+        runCatching {
+            val req = Request.Builder()
+                .url("${cfg.relayUrl}/status?sessionId=${encodeQuery(sessionId)}")
+                .withRelayHeaders(cfg)
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                val json = JSONObject(res.body?.string().orEmpty().ifBlank { "{}" })
+                json.optJSONObject("status")
+            }
+        }.getOrNull()
+    }
+
+    suspend fun waitRelayResult(
+        settings: AppSettings,
+        sessionId: String,
+        waitMs: Long = 8000L
+    ): JSONObject? = withContext(Dispatchers.IO) {
+        val cfg = normalizeConfig(settings)
+        if (!cfg.hasRelay || sessionId.isBlank()) return@withContext null
+        val safeWait = waitMs.coerceIn(0L, 25000L)
+        runCatching {
+            val req = Request.Builder()
+                .url("${cfg.relayUrl}/result?sessionId=${encodeQuery(sessionId)}&waitMs=$safeWait")
+                .withRelayHeaders(cfg)
+                .get()
+                .build()
+            relayLongPollClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                val json = JSONObject(res.body?.string().orEmpty().ifBlank { "{}" })
+                if (!json.optBoolean("ready", false)) return@use null
+                val data = json.optJSONObject("data") ?: return@use null
+                if (data.optString("sessionId", "") == sessionId) data else null
+            }
+        }.getOrNull()
+    }
+
+    private fun clearRelaySession(cfg: GithubRunnerConfig, sessionId: String) {
+        if (!cfg.hasRelay || sessionId.isBlank()) return
+        runCatching {
+            val req = Request.Builder()
+                .url("${cfg.relayUrl}/session?sessionId=${encodeQuery(sessionId)}")
+                .withRelayHeaders(cfg)
+                .delete()
+                .build()
+            client.newCall(req).execute().use { /* ignore */ }
         }
     }
 
@@ -366,6 +519,7 @@ class GithubRunnerClient(
             put("sessionId", sessionId)
             put("cleared", false)
             put("createdAt", System.currentTimeMillis())
+            put("relayUrl", if (cfg.hasRelay) cfg.relayUrl else "")
             put(
                 "settings",
                 JSONObject().apply {
@@ -431,9 +585,21 @@ class GithubRunnerClient(
         sessionId: String,
         url: String,
         source: String
-    ) = withContext(Dispatchers.IO) {
+    ): GithubFireResult = withContext(Dispatchers.IO) {
         val cfg = normalizeConfig(settings)
         if (!cfg.ok) throw IllegalStateException(cfg.error)
+        if (cfg.hasRelay) {
+            val relayRes = sendRelaySignal(
+                settings = settings,
+                sessionId = sessionId,
+                action = "FIRE",
+                url = url,
+                source = source
+            )
+            if (relayRes.first) {
+                return@withContext GithubFireResult(via = "RELAY", delivered = relayRes.second)
+            }
+        }
         putJsonFileInternal(
             cfg,
             "runner/command.json",
@@ -446,6 +612,7 @@ class GithubRunnerClient(
             },
             "chore: fire runner command"
         )
+        GithubFireResult(via = "GITHUB", delivered = 0)
     }
 
     suspend fun pollStatus(settings: AppSettings, etag: String): GithubPollResult = withContext(Dispatchers.IO) {
@@ -520,6 +687,9 @@ class GithubRunnerClient(
         val cfg = normalizeConfig(settings)
         if (!cfg.ok) return@withContext
 
+        if (cfg.hasRelay && sessionId.isNotBlank()) {
+            sendRelaySignal(settings = settings, sessionId = sessionId, action = "STOP", reason = reason)
+        }
         runCatching {
             putJsonFileInternal(
                 cfg,
@@ -535,6 +705,7 @@ class GithubRunnerClient(
             )
         }
         wipeSessionSafe(cfg, sessionId, reason)
+        clearRelaySession(cfg, sessionId)
         if (runId.isNotBlank()) {
             cancelRunById(cfg, runId)
         }

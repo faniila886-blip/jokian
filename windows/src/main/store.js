@@ -36,6 +36,8 @@ const DEFAULT_SETTINGS = {
   githubWorkflowFile: 'gform-beta-runner.yml',
   githubToken: '',
   githubMaxMinutes: 120,
+  githubRelayUrl: '',
+  githubRelaySecret: '',
   lastFormUrl: '',
   lastHrefMatched: '',
   lastCsvFileName: '',
@@ -154,6 +156,8 @@ class LocalStore {
     next.githubOwner = String(next.githubOwner || '').trim();
     next.githubRepo = String(next.githubRepo || '').trim();
     next.githubToken = String(next.githubToken || '').trim();
+    next.githubRelayUrl = String(next.githubRelayUrl || '').trim().replace(/\/+$/, '');
+    next.githubRelaySecret = String(next.githubRelaySecret || '').trim();
     this.state.settings = next;
     this.scheduleSave();
     return next;

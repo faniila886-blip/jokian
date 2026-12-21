@@ -10,6 +10,9 @@ function normalizeConfig(settings = {}) {
   const branch = String(settings.githubBranch || 'main').trim() || 'main';
   const workflowFile = String(settings.githubWorkflowFile || 'gform-beta-runner.yml').trim() || 'gform-beta-runner.yml';
   const token = String(settings.githubToken || '').trim();
+  const relayUrl = String(settings.githubRelayUrl || '').trim().replace(/\/+$/, '');
+  const relaySecret = String(settings.githubRelaySecret || '').trim();
+  const hasRelay = Boolean(relayUrl && relaySecret);
   const rawMax = Number(settings.githubMaxMinutes);
   const maxMinutes = Number.isFinite(rawMax) ? Math.min(350, Math.max(5, Math.round(rawMax))) : 120;
 
@@ -21,6 +24,9 @@ function normalizeConfig(settings = {}) {
       branch,
       workflowFile,
       token,
+      relayUrl,
+      relaySecret,
+      hasRelay,
       maxMinutes,
       error: 'Lengkapi Owner, Nama Repo Private, dan Token (PAT) GitHub terlebih dahulu.'
     };
@@ -33,11 +39,14 @@ function normalizeConfig(settings = {}) {
       branch,
       workflowFile,
       token,
+      relayUrl,
+      relaySecret,
+      hasRelay,
       maxMinutes,
       error: 'Format Owner atau Nama Repo GitHub tidak valid.'
     };
   }
-  return { ok: true, owner, repo, branch, workflowFile, token, maxMinutes, error: '' };
+  return { ok: true, owner, repo, branch, workflowFile, token, relayUrl, relaySecret, hasRelay, maxMinutes, error: '' };
 }
 
 function ghHeaders(token, extra = {}) {
@@ -168,13 +177,115 @@ class GithubRunnerClient {
           message: `Workflow ditemukan, tetapi file "runner/cloudRunner.js" belum diupload ke branch "${cfg.branch}".`
         };
       }
+      let relayNote = 'Mode GitHub polling';
+      if (cfg.hasRelay) {
+        const health = await this.testRelayHealth(cfg);
+        if (!health.ok) {
+          return {
+            ok: false,
+            isPrivate: true,
+            message: `Repo PRIVATE OK, tetapi Real-Time Relay gagal: ${health.message}`
+          };
+        }
+        relayNote = 'Real-Time Relay OK';
+      }
       return {
         ok: true,
         isPrivate: true,
-        message: `Terhubung! Repo ${repoInfo.full_name} (PRIVATE) & workflow siap digunakan.`
+        message: `Terhubung! Repo ${repoInfo.full_name} (PRIVATE) & workflow siap (${relayNote}).`
       };
     } catch (err) {
       return { ok: false, isPrivate: false, message: err?.message || 'Gagal terhubung ke GitHub.' };
+    }
+  }
+
+  relayHeaders(cfg, extra = {}) {
+    return {
+      Authorization: `Bearer ${cfg.relaySecret}`,
+      'User-Agent': 'gform-joki-desktop',
+      ...extra
+    };
+  }
+
+  async testRelayHealth(cfg) {
+    try {
+      const res = await fetch(`${cfg.relayUrl}/health`, {
+        headers: this.relayHeaders(cfg)
+      });
+      if (res.status === 401) return { ok: false, message: 'RELAY_SECRET tidak cocok (HTTP 401).' };
+      if (!res.ok) return { ok: false, message: `HTTP ${res.status}` };
+      return { ok: true, message: 'Relay aktif' };
+    } catch (err) {
+      return { ok: false, message: err?.message || 'Relay tidak terjangkau' };
+    }
+  }
+
+  async sendRelaySignal({ settings, sessionId, action, url = '', source = 'WA', reason = '' }) {
+    const cfg = normalizeConfig(settings);
+    if (!cfg.hasRelay) return { ok: false, delivered: 0 };
+    try {
+      const res = await fetch(`${cfg.relayUrl}/signal?sessionId=${encodeURIComponent(sessionId)}`, {
+        method: 'POST',
+        headers: this.relayHeaders(cfg, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          sessionId,
+          action,
+          url: String(url || '').trim(),
+          source: String(source || 'WA'),
+          reason: String(reason || ''),
+          firedAt: Date.now()
+        })
+      });
+      if (!res.ok) return { ok: false, delivered: 0 };
+      const data = await res.json().catch(() => ({}));
+      return { ok: true, delivered: Number(data?.delivered || 0) };
+    } catch {
+      return { ok: false, delivered: 0 };
+    }
+  }
+
+  async getRelayStatus(settings, sessionId) {
+    const cfg = normalizeConfig(settings);
+    if (!cfg.hasRelay || !sessionId) return null;
+    try {
+      const res = await fetch(`${cfg.relayUrl}/status?sessionId=${encodeURIComponent(sessionId)}`, {
+        headers: this.relayHeaders(cfg)
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  }
+
+  async waitRelayResult(settings, sessionId, waitMs = 15000) {
+    const cfg = normalizeConfig(settings);
+    if (!cfg.hasRelay || !sessionId) return { ready: false, data: null };
+    try {
+      const res = await fetch(
+        `${cfg.relayUrl}/result?sessionId=${encodeURIComponent(sessionId)}&waitMs=${Math.min(25000, Math.max(0, waitMs))}`,
+        { headers: this.relayHeaders(cfg) }
+      );
+      if (!res.ok) return { ready: false, data: null };
+      const json = await res.json().catch(() => null);
+      if (json && json.ready && json.data && json.data.sessionId === sessionId) {
+        return { ready: true, data: json.data };
+      }
+      return { ready: false, data: null };
+    } catch {
+      return { ready: false, data: null };
+    }
+  }
+
+  async clearRelaySession(cfg, sessionId) {
+    if (!cfg.hasRelay || !sessionId) return;
+    try {
+      await fetch(`${cfg.relayUrl}/session?sessionId=${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+        headers: this.relayHeaders(cfg)
+      });
+    } catch {
+      // ignore
     }
   }
 
@@ -210,6 +321,7 @@ class GithubRunnerClient {
       sessionId,
       cleared: false,
       createdAt: Date.now(),
+      relayUrl: cfg.hasRelay ? cfg.relayUrl : '',
       settings: {
         spamMode: Boolean(settings.spamMode),
         apiMaxAttempts: Math.max(1, Number(settings.apiMaxAttempts) || 20),
@@ -282,6 +394,12 @@ class GithubRunnerClient {
   async sendFireCommand({ settings, sessionId, url, source = 'WA' }) {
     const cfg = normalizeConfig(settings);
     if (!cfg.ok) throw new Error(cfg.error);
+    if (cfg.hasRelay) {
+      const relayRes = await this.sendRelaySignal({ settings, sessionId, action: 'FIRE', url, source });
+      if (relayRes.ok) {
+        return { via: 'RELAY', delivered: relayRes.delivered };
+      }
+    }
     await this.putJsonFile(cfg, 'runner/command.json', {
       sessionId,
       action: 'FIRE',
@@ -289,6 +407,7 @@ class GithubRunnerClient {
       source: String(source || 'WA'),
       firedAt: Date.now()
     }, 'chore: fire runner command');
+    return { via: 'GITHUB', delivered: 0 };
   }
 
   async pollStatus(settings, etag = '') {
@@ -360,6 +479,10 @@ class GithubRunnerClient {
     const cfg = normalizeConfig(settings);
     if (!cfg.ok) return;
 
+    if (cfg.hasRelay && sessionId) {
+      await this.sendRelaySignal({ settings, sessionId, action: 'STOP', reason }).catch(() => {});
+    }
+
     await Promise.allSettled([
       this.putJsonFile(cfg, 'runner/command.json', {
         sessionId: sessionId || '',
@@ -368,7 +491,8 @@ class GithubRunnerClient {
         reason,
         updatedAt: Date.now()
       }, 'chore: stop runner command'),
-      this.wipeSessionSafe(cfg, sessionId, reason)
+      this.wipeSessionSafe(cfg, sessionId, reason),
+      this.clearRelaySession(cfg, sessionId)
     ]);
 
     if (runId) {

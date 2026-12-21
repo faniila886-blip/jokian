@@ -1022,6 +1022,8 @@
     setInputIfIdle($('githubWorkflowInput'), settings.githubWorkflowFile || 'gform-beta-runner.yml');
     setInputIfIdle($('githubTokenInput'), settings.githubToken || '');
     setInputIfIdle($('githubMaxMinutesInput'), settings.githubMaxMinutes || 120);
+    setInputIfIdle($('githubRelayUrlInput'), settings.githubRelayUrl || '');
+    setInputIfIdle($('githubRelaySecretInput'), settings.githubRelaySecret || '');
 
     const ghBadge = $('githubRunnerStatusBadge');
     const ghSub = $('githubRunnerStatusSub');
@@ -1657,7 +1659,9 @@
       githubBranch: String($('githubBranchInput').value || 'main').trim() || 'main',
       githubWorkflowFile: String($('githubWorkflowInput').value || 'gform-beta-runner.yml').trim() || 'gform-beta-runner.yml',
       githubToken: String($('githubTokenInput').value || '').trim(),
-      githubMaxMinutes: Number.isFinite(rawMin) ? Math.min(350, Math.max(5, rawMin)) : 120
+      githubMaxMinutes: Number.isFinite(rawMin) ? Math.min(350, Math.max(5, rawMin)) : 120,
+      githubRelayUrl: String($('githubRelayUrlInput').value || '').trim(),
+      githubRelaySecret: String($('githubRelaySecretInput').value || '').trim()
     };
   }
   $('githubBetaCheck').addEventListener('change', async (e) => {

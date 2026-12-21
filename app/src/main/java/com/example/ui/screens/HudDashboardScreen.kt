@@ -145,12 +145,15 @@ fun HudDashboardScreen(
     var consoleExpanded by remember { mutableStateOf(false) }
     var githubCardExpanded by remember { mutableStateOf(false) }
     var githubTokenVisible by remember { mutableStateOf(false) }
+    var githubRelaySecretVisible by remember { mutableStateOf(false) }
     var ghOwnerInput by remember { mutableStateOf("") }
     var ghRepoInput by remember { mutableStateOf("") }
     var ghBranchInput by remember { mutableStateOf("main") }
     var ghWorkflowInput by remember { mutableStateOf("gform-beta-runner.yml") }
     var ghTokenInput by remember { mutableStateOf("") }
     var ghMaxMinutesInput by remember { mutableStateOf("120") }
+    var ghRelayUrlInput by remember { mutableStateOf("") }
+    var ghRelaySecretInput by remember { mutableStateOf("") }
     val consoleListState = rememberLazyListState()
 
     LaunchedEffect(
@@ -159,13 +162,17 @@ fun HudDashboardScreen(
         settings.githubBranch,
         settings.githubWorkflowFile,
         settings.githubToken,
-        settings.githubMaxMinutes
+        settings.githubMaxMinutes,
+        settings.githubRelayUrl,
+        settings.githubRelaySecret
     ) {
         if (ghOwnerInput.isEmpty() && settings.githubOwner.isNotEmpty()) ghOwnerInput = settings.githubOwner
         if (ghRepoInput.isEmpty() && settings.githubRepo.isNotEmpty()) ghRepoInput = settings.githubRepo
         if (settings.githubBranch.isNotBlank()) ghBranchInput = settings.githubBranch
         if (settings.githubWorkflowFile.isNotBlank()) ghWorkflowInput = settings.githubWorkflowFile
         if (ghTokenInput.isEmpty() && settings.githubToken.isNotEmpty()) ghTokenInput = settings.githubToken
+        if (ghRelayUrlInput.isEmpty() && settings.githubRelayUrl.isNotEmpty()) ghRelayUrlInput = settings.githubRelayUrl
+        if (ghRelaySecretInput.isEmpty() && settings.githubRelaySecret.isNotEmpty()) ghRelaySecretInput = settings.githubRelaySecret
         ghMaxMinutesInput = settings.githubMaxMinutes.toString()
     }
 
@@ -888,6 +895,8 @@ fun HudDashboardScreen(
                                         workflowFile = ghWorkflowInput,
                                         token = ghTokenInput,
                                         maxMinutes = parsedMaxMin,
+                                        relayUrl = ghRelayUrlInput,
+                                        relaySecret = ghRelaySecretInput,
                                         context = context
                                     )
                                 },
@@ -1011,6 +1020,38 @@ fun HudDashboardScreen(
                                     .fillMaxWidth()
                                     .testTag("github_token_input")
                             )
+                            OutlinedTextField(
+                                value = ghRelayUrlInput,
+                                onValueChange = { ghRelayUrlInput = it },
+                                label = { Text("Relay URL (Opsional, Real-Time)") },
+                                placeholder = { Text("https://gform-beta-relay.xxx.workers.dev") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("github_relay_url_input")
+                            )
+                            OutlinedTextField(
+                                value = ghRelaySecretInput,
+                                onValueChange = { ghRelaySecretInput = it },
+                                label = { Text("Relay Secret (Opsional)") },
+                                placeholder = { Text("Sama dengan RELAY_SECRET Cloudflare & GitHub") },
+                                singleLine = true,
+                                visualTransformation = if (githubRelaySecretVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { githubRelaySecretVisible = !githubRelaySecretVisible },
+                                        modifier = Modifier.testTag("github_relay_secret_visibility_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (githubRelaySecretVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (githubRelaySecretVisible) "Sembunyikan relay secret" else "Tampilkan relay secret"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("github_relay_secret_input")
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1025,6 +1066,8 @@ fun HudDashboardScreen(
                                             workflowFile = ghWorkflowInput,
                                             token = ghTokenInput,
                                             maxMinutes = parsedMaxMin,
+                                            relayUrl = ghRelayUrlInput,
+                                            relaySecret = ghRelaySecretInput,
                                             context = context
                                         )
                                     },
@@ -1044,6 +1087,8 @@ fun HudDashboardScreen(
                                             workflowFile = ghWorkflowInput,
                                             token = ghTokenInput,
                                             maxMinutes = parsedMaxMin,
+                                            relayUrl = ghRelayUrlInput,
+                                            relaySecret = ghRelaySecretInput,
                                             context = context
                                         )
                                     },

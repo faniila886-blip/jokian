@@ -384,29 +384,49 @@ class AutomationCoordinator {
 
   startCloudStatusPoller(sessionId) {
     this.stopCloudStatusPoller();
+    let tick = 0;
     this.githubStatusTimer = setInterval(async () => {
       if (this.githubSessionId !== sessionId || this.isBurstRunning || this.stoppedByUser) {
         this.stopCloudStatusPoller();
         return;
       }
+      tick++;
       try {
-        const res = await this.githubClient.pollStatus(this.store.getSettings(), this.githubStatusEtag);
-        if (res.notModified || !res.data) return;
-        this.githubStatusEtag = res.etag || this.githubStatusEtag;
-        if (res.data.sessionId !== sessionId) return;
-        if (res.data.runId) this.githubRunId = String(res.data.runId);
-        if (res.data.state === 'STANDBY') {
+        const settings = this.store.getSettings();
+        const cfg = normalizeConfig(settings);
+        let statusData = null;
+        let viaRelay = false;
+
+        if (cfg.hasRelay) {
+          const relayRes = await this.githubClient.getRelayStatus(settings, sessionId);
+          if (relayRes && relayRes.status && relayRes.status.sessionId === sessionId) {
+            statusData = relayRes.status;
+            viaRelay = true;
+          }
+        }
+
+        if (!statusData && (!cfg.hasRelay || tick % 3 === 0)) {
+          const res = await this.githubClient.pollStatus(settings, this.githubStatusEtag);
+          if (!res.notModified && res.data && res.data.sessionId === sessionId) {
+            this.githubStatusEtag = res.etag || this.githubStatusEtag;
+            statusData = res.data;
+          }
+        }
+
+        if (!statusData) return;
+        if (statusData.runId) this.githubRunId = String(statusData.runId);
+        if (statusData.state === 'STANDBY') {
           this.githubRunnerState = 'STANDBY';
-          this.githubStatusDetail = `Siap di GitHub (${res.data.profileCount || 0} profile, ${res.data.prewarmedPhotos || 0} foto pre-warmed)`;
+          this.githubStatusDetail = `Siap di GitHub${viaRelay ? ' • REAL-TIME' : ''} (${statusData.profileCount || 0} profile, ${statusData.prewarmedPhotos || 0} foto pre-warmed)`;
           this.scheduleBroadcast(true);
-        } else if (res.data.state === 'ERROR') {
+        } else if (statusData.state === 'ERROR') {
           this.githubRunnerState = 'ERROR';
-          this.githubStatusDetail = res.data.detail || 'Runner GitHub error';
+          this.githubStatusDetail = statusData.detail || 'Runner GitHub error';
           this.stopCloudStatusPoller();
           this.scheduleBroadcast(true);
-        } else if (res.data.state === 'TIMEOUT' || res.data.state === 'STOPPED') {
+        } else if (statusData.state === 'TIMEOUT' || statusData.state === 'STOPPED') {
           this.githubRunnerState = 'IDLE';
-          this.githubStatusDetail = res.data.state === 'TIMEOUT' ? 'Timeout batas menit tercapai' : 'Runner dihentikan';
+          this.githubStatusDetail = statusData.state === 'TIMEOUT' ? 'Timeout batas menit tercapai' : 'Runner dihentikan';
           this.githubSessionId = '';
           this.githubRunId = '';
           this.stopCloudStatusPoller();
@@ -797,9 +817,15 @@ class AutomationCoordinator {
 
       if (this.stoppedByUser) return;
 
+      const cfg = normalizeConfig(settings);
       this.appendLog('WA', `[BETA GitHub] Mengirim sinyal FIRE ke cloud runner (${assignments.length} profile)...`);
-      await this.githubClient.sendFireCommand({ settings, sessionId, url: formUrl, source });
-      this.githubStatusDetail = 'Menembak di server GitHub, menunggu hasil...';
+      const fireInfo = await this.githubClient.sendFireCommand({ settings, sessionId, url: formUrl, source });
+      if (fireInfo?.via === 'RELAY') {
+        this.appendLog('OK', `[BETA Relay] Sinyal FIRE terkirim real-time (runner terhubung: ${fireInfo.delivered || 0}).`);
+        this.githubStatusDetail = 'Menembak real-time via Relay, menunggu hasil...';
+      } else {
+        this.githubStatusDetail = 'Menembak di server GitHub, menunggu hasil...';
+      }
       this.scheduleBroadcast(true);
 
       const deadline = Date.now() + 5 * 60 * 1000;
@@ -808,6 +834,67 @@ class AutomationCoordinator {
       let pollTick = 0;
       let cloudResult = null;
       while (Date.now() < deadline && !this.stoppedByUser) {
+        if (cfg.hasRelay) {
+          const waitRes = await this.githubClient.waitRelayResult(settings, sessionId, 8000);
+          if (this.stoppedByUser) break;
+          if (waitRes.ready && waitRes.data) {
+            cloudResult = waitRes.data;
+            break;
+          }
+          pollTick++;
+
+          let failDetail = '';
+          const relaySt = await this.githubClient.getRelayStatus(settings, sessionId);
+          if (relaySt?.status && relaySt.status.sessionId === sessionId) {
+            if (relaySt.status.runId && !runId) {
+              runId = String(relaySt.status.runId);
+              this.githubRunId = runId;
+            }
+            if (relaySt.status.state === 'ERROR' || relaySt.status.state === 'TIMEOUT' || relaySt.status.state === 'STOPPED') {
+              failDetail = String(relaySt.status.detail || relaySt.status.state);
+            }
+          }
+          if (failDetail) {
+            throw new Error(`Runner GitHub berhenti: ${failDetail}`);
+          }
+
+          if (pollTick % 2 === 0 || !relaySt) {
+            try {
+              const fallbackPoll = await this.githubClient.pollResult(settings, sessionId, etag);
+              if (fallbackPoll.etag) etag = fallbackPoll.etag;
+              if (fallbackPoll.ready && fallbackPoll.data) {
+                cloudResult = fallbackPoll.data;
+                break;
+              }
+            } catch {
+              // ignore transient fallback error
+            }
+          }
+
+          if (runId) {
+            const runInfo = await this.githubClient.getRunStatus(settings, runId);
+            if (runInfo && runInfo.status === 'completed') {
+              const finalRelay = await this.githubClient.waitRelayResult(settings, sessionId, 0);
+              if (finalRelay.ready && finalRelay.data) {
+                cloudResult = finalRelay.data;
+                break;
+              }
+              try {
+                const finalPoll = await this.githubClient.pollResult(settings, sessionId, '');
+                if (finalPoll.ready && finalPoll.data) {
+                  cloudResult = finalPoll.data;
+                  break;
+                }
+              } catch {
+                // ignore
+              }
+              const reason = runInfo.conclusion || 'completed';
+              throw new Error(`GitHub Actions selesai lebih awal (${reason}) tanpa hasil. Cek log Actions di GitHub (Run ID: ${runId}).`);
+            }
+          }
+          continue;
+        }
+
         await new Promise((r) => setTimeout(r, 1500));
         if (this.stoppedByUser) break;
         pollTick++;
