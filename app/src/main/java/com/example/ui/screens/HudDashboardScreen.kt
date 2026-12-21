@@ -34,7 +34,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
@@ -43,6 +46,8 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -74,7 +79,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,6 +95,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.BrowserProfile
 import com.example.data.repository.WaLinkSourceMode
 import com.example.engine.BotMoodState
+import com.example.engine.GithubRunnerState
 import com.example.engine.ProfileRunState
 import com.example.engine.RunPhase
 import com.example.service.PermissionHelper
@@ -125,11 +136,38 @@ fun HudDashboardScreen(
     val profileStates by viewModel.profileStates.collectAsStateWithLifecycle()
     val consoleLines by viewModel.consoleLines.collectAsStateWithLifecycle()
     val lastLink by viewModel.lastCaughtLink.collectAsStateWithLifecycle()
+    val githubRunnerState by viewModel.githubRunnerState.collectAsStateWithLifecycle()
+    val githubStatusDetail by viewModel.githubStatusDetail.collectAsStateWithLifecycle()
+    val isTestingGithub by viewModel.isTestingGithubRunner.collectAsStateWithLifecycle()
 
     var manualFormUrl by remember { mutableStateOf("https://forms.gle/") }
     var showSimulateWaDialog by remember { mutableStateOf(false) }
     var consoleExpanded by remember { mutableStateOf(false) }
+    var githubCardExpanded by remember { mutableStateOf(false) }
+    var githubTokenVisible by remember { mutableStateOf(false) }
+    var ghOwnerInput by remember { mutableStateOf("") }
+    var ghRepoInput by remember { mutableStateOf("") }
+    var ghBranchInput by remember { mutableStateOf("main") }
+    var ghWorkflowInput by remember { mutableStateOf("gform-beta-runner.yml") }
+    var ghTokenInput by remember { mutableStateOf("") }
+    var ghMaxMinutesInput by remember { mutableStateOf("120") }
     val consoleListState = rememberLazyListState()
+
+    LaunchedEffect(
+        settings.githubOwner,
+        settings.githubRepo,
+        settings.githubBranch,
+        settings.githubWorkflowFile,
+        settings.githubToken,
+        settings.githubMaxMinutes
+    ) {
+        if (ghOwnerInput.isEmpty() && settings.githubOwner.isNotEmpty()) ghOwnerInput = settings.githubOwner
+        if (ghRepoInput.isEmpty() && settings.githubRepo.isNotEmpty()) ghRepoInput = settings.githubRepo
+        if (settings.githubBranch.isNotBlank()) ghBranchInput = settings.githubBranch
+        if (settings.githubWorkflowFile.isNotBlank()) ghWorkflowInput = settings.githubWorkflowFile
+        if (ghTokenInput.isEmpty() && settings.githubToken.isNotEmpty()) ghTokenInput = settings.githubToken
+        ghMaxMinutesInput = settings.githubMaxMinutes.toString()
+    }
 
     val postNotifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -754,6 +792,272 @@ fun HudDashboardScreen(
                                 Icon(if (isBurstRunning) Icons.Default.Bolt else Icons.Default.PlayArrow, null)
                                 Spacer(Modifier.width(4.dp))
                                 Text(if (isBurstRunning) "Run" else "Tembak")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3b. GitHub Actions Cloud Runner (BETA) Card
+            item {
+                val ghOn = settings.githubBetaEnabled
+                val badgeColor = when {
+                    !ghOn -> TextSecondary
+                    githubRunnerState == GithubRunnerState.STANDBY -> NeonEmerald
+                    githubRunnerState == GithubRunnerState.DISPATCHING || githubRunnerState == GithubRunnerState.FIRING -> AmberGold
+                    githubRunnerState == GithubRunnerState.DONE -> ElectricCyan
+                    githubRunnerState == GithubRunnerState.ERROR -> CoralRed
+                    else -> TextSecondary
+                }
+                val badgeLabel = if (!ghOn) "STABIL LOKAL" else githubRunnerState.label
+                val parsedMaxMin = ghMaxMinutesInput.toIntOrNull()?.coerceIn(5, 350) ?: 120
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        1.dp,
+                        if (ghOn) AmberGold.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudQueue,
+                                contentDescription = "GitHub Cloud Runner",
+                                tint = if (ghOn) AmberGold else ElectricCyan,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "GitHub Actions Runner",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = AmberGold.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.6f))
+                                    ) {
+                                        Text(
+                                            text = "BETA",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AmberGold,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (ghOn) {
+                                        githubStatusDetail
+                                    } else {
+                                        "OFF = Stabil (Lokal) • ON = Tembak via server GitHub private repo"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (ghOn && githubRunnerState == GithubRunnerState.ERROR) {
+                                        CoralRed
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Switch(
+                                checked = ghOn,
+                                onCheckedChange = { enabled ->
+                                    if (enabled) githubCardExpanded = true
+                                    viewModel.setGithubBetaEnabled(
+                                        enabled = enabled,
+                                        owner = ghOwnerInput,
+                                        repo = ghRepoInput,
+                                        branch = ghBranchInput,
+                                        workflowFile = ghWorkflowInput,
+                                        token = ghTokenInput,
+                                        maxMinutes = parsedMaxMin,
+                                        context = context
+                                    )
+                                },
+                                modifier = Modifier.testTag("github_beta_switch"),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = ObsidianBg,
+                                    checkedTrackColor = AmberGold
+                                )
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = badgeColor.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.5f))
+                            ) {
+                                Text(
+                                    text = badgeLabel,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = badgeColor,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            TextButton(
+                                onClick = { githubCardExpanded = !githubCardExpanded },
+                                modifier = Modifier.testTag("github_config_expand_btn")
+                            ) {
+                                Text(if (githubCardExpanded) "Tutup Konfigurasi" else "Konfigurasi Repo")
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = if (githubCardExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        if (githubCardExpanded) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = ghOwnerInput,
+                                    onValueChange = { ghOwnerInput = it },
+                                    label = { Text("Owner GitHub") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("github_owner_input")
+                                )
+                                OutlinedTextField(
+                                    value = ghRepoInput,
+                                    onValueChange = { ghRepoInput = it },
+                                    label = { Text("Repo Private") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("github_repo_input")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = ghBranchInput,
+                                    onValueChange = { ghBranchInput = it },
+                                    label = { Text("Branch") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(0.9f)
+                                        .testTag("github_branch_input")
+                                )
+                                OutlinedTextField(
+                                    value = ghWorkflowInput,
+                                    onValueChange = { ghWorkflowInput = it },
+                                    label = { Text("Workflow File") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1.4f)
+                                        .testTag("github_workflow_input")
+                                )
+                                OutlinedTextField(
+                                    value = ghMaxMinutesInput,
+                                    onValueChange = { ghMaxMinutesInput = it.filter { c -> c.isDigit() } },
+                                    label = { Text("Max mnt") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier
+                                        .weight(0.75f)
+                                        .testTag("github_max_minutes_input")
+                                )
+                            }
+                            OutlinedTextField(
+                                value = ghTokenInput,
+                                onValueChange = { ghTokenInput = it },
+                                label = { Text("Personal Access Token (PAT)") },
+                                placeholder = { Text("github_pat_... (Actions & Contents R/W)") },
+                                singleLine = true,
+                                visualTransformation = if (githubTokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { githubTokenVisible = !githubTokenVisible },
+                                        modifier = Modifier.testTag("github_token_visibility_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (githubTokenVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (githubTokenVisible) "Sembunyikan token" else "Tampilkan token"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("github_token_input")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        ghMaxMinutesInput = parsedMaxMin.toString()
+                                        viewModel.saveGithubRunnerConfig(
+                                            owner = ghOwnerInput,
+                                            repo = ghRepoInput,
+                                            branch = ghBranchInput,
+                                            workflowFile = ghWorkflowInput,
+                                            token = ghTokenInput,
+                                            maxMinutes = parsedMaxMin,
+                                            context = context
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("github_save_config_btn")
+                                ) {
+                                    Text("Simpan")
+                                }
+                                Button(
+                                    onClick = {
+                                        ghMaxMinutesInput = parsedMaxMin.toString()
+                                        viewModel.testGithubRunnerConnection(
+                                            owner = ghOwnerInput,
+                                            repo = ghRepoInput,
+                                            branch = ghBranchInput,
+                                            workflowFile = ghWorkflowInput,
+                                            token = ghTokenInput,
+                                            maxMinutes = parsedMaxMin,
+                                            context = context
+                                        )
+                                    },
+                                    enabled = !isTestingGithub,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = NeonEmerald,
+                                        contentColor = ObsidianBg
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("github_test_connection_btn")
+                                ) {
+                                    Text(if (isTestingGithub) "Mengecek..." else "Tes Koneksi")
+                                }
                             }
                         }
                     }

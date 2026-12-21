@@ -75,6 +75,13 @@ data class AppSettings(
     val autoSendWaReport: Boolean = false,
     val autoSendWaGroupName: String = "simulasi",
     val autoSendWaFormat: String = WaReportSendFormat.TEXT.name,
+    val githubBetaEnabled: Boolean = false,
+    val githubOwner: String = "",
+    val githubRepo: String = "",
+    val githubBranch: String = "main",
+    val githubWorkflowFile: String = "gform-beta-runner.yml",
+    val githubToken: String = "",
+    val githubMaxMinutes: Int = 120,
     val lastFormUrl: String = "",
     val lastHrefMatched: String = "",
     val lastCsvFileName: String = "",
@@ -127,6 +134,13 @@ class SettingsStore(private val context: Context) {
         val AUTO_SEND_WA_REPORT = booleanPreferencesKey("auto_send_wa_report")
         val AUTO_SEND_WA_GROUP_NAME = stringPreferencesKey("auto_send_wa_group_name")
         val AUTO_SEND_WA_FORMAT = stringPreferencesKey("auto_send_wa_format")
+        val GITHUB_BETA_ENABLED = booleanPreferencesKey("github_beta_enabled")
+        val GITHUB_OWNER = stringPreferencesKey("github_owner")
+        val GITHUB_REPO = stringPreferencesKey("github_repo")
+        val GITHUB_BRANCH = stringPreferencesKey("github_branch")
+        val GITHUB_WORKFLOW_FILE = stringPreferencesKey("github_workflow_file")
+        val GITHUB_TOKEN = stringPreferencesKey("github_token")
+        val GITHUB_MAX_MINUTES = intPreferencesKey("github_max_minutes")
         val LAST_FORM_URL = stringPreferencesKey("last_form_url")
         val LAST_HREF_MATCHED = stringPreferencesKey("last_href_matched")
         val LAST_CSV_FILENAME = stringPreferencesKey("last_csv_filename")
@@ -161,6 +175,13 @@ class SettingsStore(private val context: Context) {
             autoSendWaReport = prefs[Keys.AUTO_SEND_WA_REPORT] ?: false,
             autoSendWaGroupName = prefs[Keys.AUTO_SEND_WA_GROUP_NAME]?.takeIf { it.isNotBlank() } ?: "simulasi",
             autoSendWaFormat = prefs[Keys.AUTO_SEND_WA_FORMAT] ?: WaReportSendFormat.TEXT.name,
+            githubBetaEnabled = prefs[Keys.GITHUB_BETA_ENABLED] ?: false,
+            githubOwner = prefs[Keys.GITHUB_OWNER] ?: "",
+            githubRepo = prefs[Keys.GITHUB_REPO] ?: "",
+            githubBranch = prefs[Keys.GITHUB_BRANCH]?.takeIf { it.isNotBlank() } ?: "main",
+            githubWorkflowFile = prefs[Keys.GITHUB_WORKFLOW_FILE]?.takeIf { it.isNotBlank() } ?: "gform-beta-runner.yml",
+            githubToken = prefs[Keys.GITHUB_TOKEN] ?: "",
+            githubMaxMinutes = (prefs[Keys.GITHUB_MAX_MINUTES] ?: 120).coerceIn(5, 350),
             lastFormUrl = prefs[Keys.LAST_FORM_URL] ?: "",
             lastHrefMatched = prefs[Keys.LAST_HREF_MATCHED] ?: "",
             lastCsvFileName = prefs[Keys.LAST_CSV_FILENAME] ?: "",
@@ -274,6 +295,28 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit {
             it[Keys.AUTO_SEND_WA_GROUP_NAME] = clean
             it[Keys.AUTO_SEND_WA_FORMAT] = format.name
+        }
+    }
+
+    suspend fun setGithubBetaEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.GITHUB_BETA_ENABLED] = enabled }
+    }
+
+    suspend fun setGithubRunnerConfig(
+        owner: String,
+        repo: String,
+        branch: String,
+        workflowFile: String,
+        token: String,
+        maxMinutes: Int
+    ) {
+        context.dataStore.edit {
+            it[Keys.GITHUB_OWNER] = owner.trim()
+            it[Keys.GITHUB_REPO] = repo.trim()
+            it[Keys.GITHUB_BRANCH] = branch.trim().ifBlank { "main" }
+            it[Keys.GITHUB_WORKFLOW_FILE] = workflowFile.trim().ifBlank { "gform-beta-runner.yml" }
+            it[Keys.GITHUB_TOKEN] = token.trim()
+            it[Keys.GITHUB_MAX_MINUTES] = maxMinutes.coerceIn(5, 350)
         }
     }
 }

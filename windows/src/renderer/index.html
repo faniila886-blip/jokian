@@ -162,6 +162,53 @@
               </div>
             </div>
 
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="row-wrap" style="gap: 8px;">
+                    <span class="card-title">GitHub Actions Cloud Runner</span>
+                    <span class="badge amber">BETA</span>
+                    <span id="githubRunnerStatusBadge" class="badge muted">STABIL LOKAL</span>
+                  </div>
+                  <div id="githubRunnerStatusSub" class="card-sub">OFF = Mode Stabil (Lokal). ON = Pantau WA tetap di aplikasi, tembak API dari server GitHub private repo.</div>
+                </div>
+                <label class="toggle-line" style="margin: 0; gap: 8px;">
+                  <span id="githubBetaToggleLabel" style="font-size: 11px; font-weight: 700; color: var(--muted);">OFF</span>
+                  <input id="githubBetaCheck" type="checkbox" />
+                </label>
+              </div>
+              <div class="grid-4">
+                <div>
+                  <label class="field-label" for="githubOwnerInput">Owner GitHub</label>
+                  <input id="githubOwnerInput" class="input" placeholder="username-akun-kedua" />
+                </div>
+                <div>
+                  <label class="field-label" for="githubRepoInput">Repo Private</label>
+                  <input id="githubRepoInput" class="input" placeholder="gform-beta-runner" />
+                </div>
+                <div>
+                  <label class="field-label" for="githubBranchInput">Branch</label>
+                  <input id="githubBranchInput" class="input" placeholder="main" />
+                </div>
+                <div>
+                  <label class="field-label" for="githubWorkflowInput">Workflow File</label>
+                  <input id="githubWorkflowInput" class="input" placeholder="gform-beta-runner.yml" />
+                </div>
+              </div>
+              <div class="row-wrap" style="align-items: flex-end; margin-top: 8px;">
+                <div class="grow">
+                  <label class="field-label" for="githubTokenInput">Personal Access Token (PAT)</label>
+                  <input id="githubTokenInput" class="input mono" type="password" placeholder="github_pat_... (izin Actions & Contents: Read/Write)" autocomplete="off" />
+                </div>
+                <div style="width: 110px;">
+                  <label class="field-label" for="githubMaxMinutesInput">Max Menit</label>
+                  <input id="githubMaxMinutesInput" class="input" type="number" min="5" max="350" />
+                </div>
+                <button id="saveGithubConfigBtn" class="btn btn-cyan btn-sm">Simpan</button>
+                <button id="testGithubConnBtn" class="btn btn-emerald btn-sm">Tes Koneksi</button>
+              </div>
+            </div>
+
             <div class="grid-2">
               <div class="card">
                 <div class="card-title">Tembak Manual Langsung</div>

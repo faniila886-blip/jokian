@@ -1,0 +1,93 @@
+name: GForm Joki Cloud Runner (BETA)
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_id:
+        description: "ID sesi unik dari aplikasi GForm Joki"
+        required: true
+        type: string
+      max_minutes:
+        description: "Batas waktu standby maksimal (menit, 5-350)"
+        required: false
+        default: "120"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gform-beta-runner
+  cancel-in-progress: true
+
+jobs:
+  cloud-runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install runner dependencies
+        run: |
+          npm install --no-save --no-audit --no-fund cheerio
+          npm install --no-save --no-audit --no-fund sharp || echo "sharp optional; fallback ke ukuran foto asli"
+
+      - name: Run GForm Beta Cloud Runner
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          RUNNER_BRANCH: ${{ github.ref_name }}
+          SESSION_ID: ${{ inputs.session_id }}
+          MAX_MINUTES: ${{ inputs.max_minutes }}
+        run: node runner/cloudRunner.js
+
+      - name: Cleanup session data (selalu dijalankan)
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RUNNER_BRANCH: ${{ github.ref_name }}
+          SESSION_ID: ${{ inputs.session_id }}
+        run: |
+          node -e '
+            const token = process.env.GITHUB_TOKEN;
+            const repo = process.env.GITHUB_REPOSITORY;
+            const branch = process.env.RUNNER_BRANCH || "main";
+            const sessionId = process.env.SESSION_ID || "";
+            if (!token || !repo) process.exit(0);
+            const url = `https://api.github.com/repos/${repo}/contents/runner/session.json`;
+            const headers = {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "gform-joki-beta-cleanup"
+            };
+            (async () => {
+              const g = await fetch(`${url}?ref=${encodeURIComponent(branch)}`, { headers });
+              if (!g.ok) return;
+              const info = await g.json();
+              const existing = info.content ? JSON.parse(Buffer.from(info.content, "base64").toString("utf8")) : {};
+              if (existing && existing.cleared === true) return;
+              const body = {
+                message: "chore: wipe runner session",
+                content: Buffer.from(JSON.stringify({ cleared: true, sessionId, clearedAt: Date.now() }), "utf8").toString("base64"),
+                sha: info.sha,
+                branch
+              };
+              await fetch(url, {
+                method: "PUT",
+                headers: { ...headers, "Content-Type": "application/json" },
+                body: JSON.stringify(body)
+              });
+            })().catch(() => {});
+          '

@@ -29,6 +29,13 @@ const DEFAULT_SETTINGS = {
   autoSendWaReport: false,
   autoSendWaGroupName: 'simulasi',
   autoSendWaFormat: 'TEXT', // 'TEXT' | 'FILE' | 'BOTH'
+  githubBetaEnabled: false,
+  githubOwner: '',
+  githubRepo: '',
+  githubBranch: 'main',
+  githubWorkflowFile: 'gform-beta-runner.yml',
+  githubToken: '',
+  githubMaxMinutes: 120,
   lastFormUrl: '',
   lastHrefMatched: '',
   lastCsvFileName: '',
@@ -140,6 +147,13 @@ class LocalStore {
     next.linkCooldownSeconds = Math.max(0, Number(next.linkCooldownSeconds) || 3);
     next.activeCsvDatasetId = Math.max(0, Number(next.activeCsvDatasetId) || 0);
     next.currentCsvIndex = Math.max(0, Number(next.currentCsvIndex) || 0);
+    const rawMaxMin = Number(next.githubMaxMinutes);
+    next.githubMaxMinutes = Number.isFinite(rawMaxMin) ? Math.min(350, Math.max(5, Math.round(rawMaxMin))) : 120;
+    next.githubBranch = String(next.githubBranch || 'main').trim() || 'main';
+    next.githubWorkflowFile = String(next.githubWorkflowFile || 'gform-beta-runner.yml').trim() || 'gform-beta-runner.yml';
+    next.githubOwner = String(next.githubOwner || '').trim();
+    next.githubRepo = String(next.githubRepo || '').trim();
+    next.githubToken = String(next.githubToken || '').trim();
     this.state.settings = next;
     this.scheduleSave();
     return next;

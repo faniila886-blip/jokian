@@ -28,6 +28,7 @@ import com.example.engine.ConsoleLine
 import com.example.engine.CsvLinkAuthMode
 import com.example.engine.CsvLinkImporter
 import com.example.engine.CsvParser
+import com.example.engine.GithubRunnerState
 import com.example.engine.LinkExtractor
 import com.example.engine.ProfileRunState
 import com.example.engine.ProfileWebViewHelper
@@ -117,6 +118,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val profileStates: StateFlow<Map<Long, ProfileRunState>> = coordinator.profileStates
     val consoleLines: StateFlow<List<ConsoleLine>> = coordinator.consoleLines
     val lastCaughtLink: StateFlow<CaughtLinkEvent?> = coordinator.lastCaughtLink
+    val githubRunnerState: StateFlow<GithubRunnerState> = coordinator.githubRunnerState
+    val githubStatusDetail: StateFlow<String> = coordinator.githubStatusDetail
 
     private val _permissions = MutableStateFlow(PermissionStatus())
     val permissions: StateFlow<PermissionStatus> = _permissions.asStateFlow()
@@ -1257,6 +1260,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 Toast.makeText(appContext, result.message, Toast.LENGTH_LONG).show()
             } finally {
                 _isSendingWaTestReport.value = false
+            }
+        }
+    }
+
+    private val _isTestingGithubRunner = MutableStateFlow(false)
+    val isTestingGithubRunner: StateFlow<Boolean> = _isTestingGithubRunner.asStateFlow()
+
+    fun setGithubBetaEnabled(
+        enabled: Boolean,
+        owner: String,
+        repo: String,
+        branch: String,
+        workflowFile: String,
+        token: String,
+        maxMinutes: Int,
+        context: Context? = null
+    ) {
+        val appContext = context?.applicationContext
+        viewModelScope.launch {
+            settingsStore.setGithubRunnerConfig(owner, repo, branch, workflowFile, token, maxMinutes)
+            settingsStore.setGithubBetaEnabled(enabled)
+            if (appContext != null) {
+                Toast.makeText(
+                    appContext,
+                    if (enabled) "Mode BETA GitHub Runner: AKTIF" else "Kembali ke Mode Stabil (Lokal)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun saveGithubRunnerConfig(
+        owner: String,
+        repo: String,
+        branch: String,
+        workflowFile: String,
+        token: String,
+        maxMinutes: Int,
+        context: Context? = null
+    ) {
+        val appContext = context?.applicationContext
+        viewModelScope.launch {
+            settingsStore.setGithubRunnerConfig(owner, repo, branch, workflowFile, token, maxMinutes)
+            if (appContext != null) {
+                Toast.makeText(appContext, "Pengaturan GitHub Runner disimpan", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun testGithubRunnerConnection(
+        owner: String,
+        repo: String,
+        branch: String,
+        workflowFile: String,
+        token: String,
+        maxMinutes: Int,
+        context: Context
+    ) {
+        if (_isTestingGithubRunner.value) return
+        val appContext = context.applicationContext
+        _isTestingGithubRunner.value = true
+        viewModelScope.launch {
+            try {
+                settingsStore.setGithubRunnerConfig(owner, repo, branch, workflowFile, token, maxMinutes)
+                val res = coordinator.testGithubConnection()
+                Toast.makeText(appContext, res.message, Toast.LENGTH_LONG).show()
+            } finally {
+                _isTestingGithubRunner.value = false
             }
         }
     }

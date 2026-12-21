@@ -1,9 +1,11 @@
 package com.example.engine
 
 import android.content.Context
+import com.example.data.model.ApiReportEntity
 import com.example.data.model.BrowserProfile
 import com.example.data.model.CsvDatasetEntity
 import com.example.data.model.CsvRowEntity
+import com.example.data.repository.AppSettings
 import com.example.data.repository.MultiProfileRowMode
 import com.example.data.repository.SettingsStore
 import com.example.data.repository.VeloRepository
@@ -93,6 +95,19 @@ class AutomationCoordinator(
         )
     }
     val formEngine by lazy { GoogleFormApiEngine(repository, photoCompressor) }
+    val githubRunnerClient by lazy { GithubRunnerClient() }
+
+    private val _githubRunnerState = MutableStateFlow(GithubRunnerState.IDLE)
+    val githubRunnerState: StateFlow<GithubRunnerState> = _githubRunnerState.asStateFlow()
+
+    private val _githubStatusDetail = MutableStateFlow("Mode Stabil (Lokal)")
+    val githubStatusDetail: StateFlow<String> = _githubStatusDetail.asStateFlow()
+
+    @Volatile private var githubSessionId: String = ""
+    @Volatile private var githubRunId: String = ""
+    @Volatile private var githubStatusEtag: String = ""
+    private var githubStatusJob: Job? = null
+    private var githubArmJob: Job? = null
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
@@ -348,13 +363,24 @@ class AutomationCoordinator(
                 return@launch
             }
 
+            val settings = settingsStore.settingsFlow.first()
+            val useCloudBeta = settings.githubBetaEnabled
+            if (useCloudBeta) {
+                val cfg = githubRunnerClient.normalizeConfig(settings)
+                if (!cfg.ok) {
+                    _githubRunnerState.value = GithubRunnerState.ERROR
+                    _githubStatusDetail.value = cfg.error
+                    appendLog("ERR", "[BETA GitHub] ${cfg.error}")
+                    return@launch
+                }
+            }
+
             // Clear dedup caches on every fresh Single-Run start so even an already-open link works cleanly
             recentLinkTimestamps.clear()
             WhatsAppScreenWatcherService.clearArmedCache()
             requestWaWebImmediateScan()
             settingsStore.clearLastHrefMatched()
 
-            val settings = settingsStore.settingsFlow.first()
             stoppedByUser.set(false)
             isWatcherArmedFast = true
             _botMoodState.value = BotMoodState.WATCHING
@@ -370,12 +396,13 @@ class AutomationCoordinator(
                 WaLinkSourceMode.WA_ANDROID -> "Sumber=WA HP (Notif=${if (notifReady) "ON" else "OFF"}, Layar=${if (screenReady) "ON" else "OFF"})"
                 WaLinkSourceMode.BOTH -> "Sumber=Keduanya (Web=${if (webReady) "ON" else "OFF"}, HP=${if (notifReady || screenReady) "ON" else "OFF"})"
             }
+            val engineLabel = if (useCloudBeta) "BETA GITHUB" else "STABIL LOKAL"
             val summary = assignments.joinToString(", ") {
                 "${it.profile.name}→${it.dataset.name}#${it.row.rowIndex + 1}"
             }
             appendLog(
                 "OK",
-                "Watcher AKTIF Single-Run (${assignments.size} profile serentak | ${if (settings.spamMode) "MODE NGENGKEL" else "NORMAL ${settings.apiMaxAttempts}x"} | $sourceDesc): $summary. Menunggu link forms.gle/..."
+                "Watcher AKTIF [$engineLabel] (${assignments.size} profile serentak | ${if (settings.spamMode) "MODE NGENGKEL" else "NORMAL ${settings.apiMaxAttempts}x"} | $sourceDesc): $summary. Menunggu link forms.gle/..."
             )
             when (sourceMode) {
                 WaLinkSourceMode.WA_WEB -> if (!webReady) {
@@ -389,10 +416,24 @@ class AutomationCoordinator(
                 }
             }
 
-            // Prewarm photos for all assigned profile rows concurrently
-            assignments.forEach { item ->
-                if (item.profile.hasSapisidAuth()) {
-                    prewarmPhotoForRow(item.row, item.profile)
+            if (useCloudBeta) {
+                val sessionId = "gf_${System.currentTimeMillis()}_${(1000..9999).random()}"
+                githubSessionId = sessionId
+                githubRunId = ""
+                githubStatusEtag = ""
+                _githubRunnerState.value = GithubRunnerState.DISPATCHING
+                _githubStatusDetail.value = "Mengirim sesi & menyalakan runner GitHub..."
+                githubArmJob = scope.launch(Dispatchers.IO) {
+                    armCloudRunner(sessionId, assignments, settings)
+                }
+            } else {
+                _githubRunnerState.value = GithubRunnerState.IDLE
+                _githubStatusDetail.value = "Mode Stabil (Lokal)"
+                // Prewarm photos for all assigned profile rows concurrently
+                assignments.forEach { item ->
+                    if (item.profile.hasSapisidAuth()) {
+                        prewarmPhotoForRow(item.row, item.profile)
+                    }
                 }
             }
 
@@ -411,12 +452,135 @@ class AutomationCoordinator(
         _isBurstRunning.value = false
         _botMoodState.value = BotMoodState.IDLE
         _lastMissionSummary.value = "Dihentikan oleh user"
+        stopCloudRunnerAsync("stopped_by_user")
         scope.launch(Dispatchers.IO) {
             withContext(NonCancellable) {
                 settingsStore.setWatcherArmed(false)
             }
             appendLog("WARN", "Watcher & tembakan dihentikan oleh user.")
         }
+    }
+
+    private fun stopCloudStatusPoller() {
+        githubStatusJob?.cancel()
+        githubStatusJob = null
+    }
+
+    private fun startCloudStatusPoller(sessionId: String) {
+        stopCloudStatusPoller()
+        githubStatusJob = scope.launch(Dispatchers.IO) {
+            while (githubSessionId == sessionId && !_isBurstRunning.value && !stoppedByUser.get()) {
+                delay(2500L)
+                if (githubSessionId != sessionId || _isBurstRunning.value || stoppedByUser.get()) break
+                runCatching {
+                    val settings = settingsStore.settingsFlow.first()
+                    val poll = githubRunnerClient.pollStatus(settings, githubStatusEtag)
+                    if (poll.notModified || poll.data == null) return@runCatching
+                    if (poll.etag.isNotBlank()) githubStatusEtag = poll.etag
+                    if (poll.data.optString("sessionId", "") != sessionId) return@runCatching
+                    val rid = poll.data.optString("runId", "")
+                    if (rid.isNotBlank()) githubRunId = rid
+                    when (poll.data.optString("state", "")) {
+                        "STANDBY" -> {
+                            _githubRunnerState.value = GithubRunnerState.STANDBY
+                            val pCount = poll.data.optInt("profileCount", 0)
+                            val wCount = poll.data.optInt("prewarmedPhotos", 0)
+                            _githubStatusDetail.value = "Siap di GitHub ($pCount profile, $wCount foto pre-warmed)"
+                        }
+                        "ERROR" -> {
+                            _githubRunnerState.value = GithubRunnerState.ERROR
+                            _githubStatusDetail.value = poll.data.optString("detail", "Runner GitHub error")
+                            stopCloudStatusPoller()
+                        }
+                        "TIMEOUT", "STOPPED" -> {
+                            val st = poll.data.optString("state", "")
+                            _githubRunnerState.value = GithubRunnerState.IDLE
+                            _githubStatusDetail.value = if (st == "TIMEOUT") "Timeout batas menit tercapai" else "Runner dihentikan"
+                            githubSessionId = ""
+                            githubRunId = ""
+                            stopCloudStatusPoller()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun armCloudRunner(
+        sessionId: String,
+        assignments: List<ProfileRowAssignment>,
+        settings: AppSettings
+    ) {
+        try {
+            appendLog("INFO", "[BETA GitHub] Menyalakan cloud runner (batas ${settings.githubMaxMinutes} menit)...")
+            val dispatched = githubRunnerClient.uploadSessionAndDispatch(settings, sessionId, assignments)
+            if (githubSessionId != sessionId || stoppedByUser.get()) {
+                githubRunnerClient.cancelRunAndCleanup(settings, sessionId, dispatched.runId, "cancelled_during_arm")
+                return
+            }
+            githubRunId = dispatched.runId
+            _githubRunnerState.value = GithubRunnerState.STANDBY
+            _githubStatusDetail.value = if (dispatched.runId.isNotBlank()) {
+                "Runner aktif (#${dispatched.runId.takeLast(6)}) • menunggu pre-warm (max ${dispatched.maxMinutes}m)"
+            } else {
+                "Runner dipicu • menunggu pre-warm (max ${dispatched.maxMinutes}m)"
+            }
+            appendLog(
+                "OK",
+                "[BETA GitHub] Cloud runner dipicu${if (dispatched.runId.isNotBlank()) " (Run ID: ${dispatched.runId})" else ""}. Menunggu link dari WA..."
+            )
+            startCloudStatusPoller(sessionId)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            if (githubSessionId != sessionId) return
+            val msg = t.message ?: "Gagal menyalakan runner GitHub."
+            _githubRunnerState.value = GithubRunnerState.ERROR
+            _githubStatusDetail.value = msg
+            githubSessionId = ""
+            githubRunId = ""
+            isWatcherArmedFast = false
+            withContext(NonCancellable) { settingsStore.setWatcherArmed(false) }
+            _botMoodState.value = BotMoodState.SAD
+            _lastMissionSummary.value = "BETA GitHub gagal • ${msg.take(38)}"
+            appendLog("ERR", "[BETA GitHub] $msg")
+        }
+    }
+
+    private fun stopCloudRunnerAsync(reason: String) {
+        stopCloudStatusPoller()
+        githubArmJob?.cancel()
+        githubArmJob = null
+        val sid = githubSessionId
+        val rid = githubRunId
+        val wasActive = sid.isNotBlank() || rid.isNotBlank() ||
+            _githubRunnerState.value == GithubRunnerState.DISPATCHING ||
+            _githubRunnerState.value == GithubRunnerState.STANDBY ||
+            _githubRunnerState.value == GithubRunnerState.FIRING
+        githubSessionId = ""
+        githubRunId = ""
+        if (!wasActive) return
+
+        _githubRunnerState.value = GithubRunnerState.IDLE
+        _githubStatusDetail.value = "Membatalkan GitHub Action & menghapus sesi..."
+        scope.launch(Dispatchers.IO) {
+            withContext(NonCancellable) {
+                val settings = settingsStore.settingsFlow.first()
+                githubRunnerClient.cancelRunAndCleanup(settings, sid, rid, reason)
+                if (_githubRunnerState.value == GithubRunnerState.IDLE) {
+                    _githubStatusDetail.value = "Runner dibatalkan & sesi dibersihkan (kuota aman)"
+                    appendLog("INFO", "[BETA GitHub] Action dibatalkan & runner/session.json telah dibersihkan.")
+                }
+            }
+        }
+    }
+
+    suspend fun testGithubConnection(): GithubTestResult {
+        val settings = settingsStore.settingsFlow.first()
+        val res = githubRunnerClient.testConnection(settings)
+        _githubStatusDetail.value = res.message
+        appendLog(if (res.ok) "OK" else "ERR", "[BETA GitHub] ${res.message}")
+        return res
     }
 
     fun prewarmPhotoForRow(row: CsvRowEntity, profile: BrowserProfile?) {
@@ -482,7 +646,7 @@ class AutomationCoordinator(
 
             settingsStore.setWatcherArmed(false)
             settingsStore.updateLastMatchedLink(url)
-            launchParallelFormBurst(url)
+            launchParallelFormBurst(url, source)
         }
     }
 
@@ -495,11 +659,11 @@ class AutomationCoordinator(
         scope.launch(Dispatchers.IO) {
             _lastCaughtLink.value = CaughtLinkEvent(cleanUrl, source, source)
             settingsStore.updateLastMatchedLink(cleanUrl)
-            launchParallelFormBurst(cleanUrl)
+            launchParallelFormBurst(cleanUrl, source)
         }
     }
 
-    private fun launchParallelFormBurst(formUrl: String) {
+    private fun launchParallelFormBurst(formUrl: String, source: String = "WA") {
         if (!_isBurstRunning.compareAndSet(false, true)) {
             appendLog("WARN", "Tembakan sedang berjalan, tunggu selesai atau tekan Stop.")
             return
@@ -522,6 +686,10 @@ class AutomationCoordinator(
                     return@launch
                 }
                 val settings = settingsStore.settingsFlow.first()
+                if (settings.githubBetaEnabled) {
+                    launchCloudFormBurst(formUrl, source, assignments, settings)
+                    return@launch
+                }
 
                 appendLog(
                     "INFO",
@@ -665,6 +833,221 @@ class AutomationCoordinator(
                         settingsStore.setWatcherArmed(false)
                     }
                 }
+            }
+        }
+    }
+
+    private suspend fun launchCloudFormBurst(
+        formUrl: String,
+        source: String,
+        assignments: List<ProfileRowAssignment>,
+        settings: AppSettings
+    ) {
+        stopCloudStatusPoller()
+        var sessionId = githubSessionId
+        var runId = githubRunId
+
+        _profileStates.value = assignments.associate { a ->
+            a.profile.id to ProfileRunState(
+                profileId = a.profile.id,
+                profileName = a.profile.name,
+                profileEmail = a.profile.googleEmail,
+                phase = RunPhase.RUNNING,
+                stepLabel = "CLOUD RUN",
+                lastMessage = "Menunggu hasil GitHub Actions..."
+            )
+        }
+        _githubRunnerState.value = GithubRunnerState.FIRING
+        _githubStatusDetail.value = "Mengirim sinyal FIRE ke GitHub Actions..."
+
+        try {
+            githubArmJob?.join()
+            githubArmJob = null
+            sessionId = githubSessionId
+            runId = githubRunId
+
+            if (sessionId.isBlank()) {
+                sessionId = "gf_${System.currentTimeMillis()}_${(1000..9999).random()}"
+                githubSessionId = sessionId
+                appendLog("INFO", "[BETA GitHub] Menyalakan runner on-demand untuk tembakan ini...")
+                val dispatched = githubRunnerClient.uploadSessionAndDispatch(settings, sessionId, assignments)
+                runId = dispatched.runId
+                githubRunId = runId
+            }
+
+            if (stoppedByUser.get()) return
+
+            appendLog("WA", "[BETA GitHub] Mengirim sinyal FIRE ke cloud runner (${assignments.size} profile)...")
+            githubRunnerClient.sendFireCommand(settings, sessionId, formUrl, source)
+            _githubStatusDetail.value = "Menembak di server GitHub, menunggu hasil..."
+
+            val deadline = System.currentTimeMillis() + 5L * 60L * 1000L
+            var etag = ""
+            var cloudResult: org.json.JSONObject? = null
+            while (System.currentTimeMillis() < deadline && !stoppedByUser.get()) {
+                delay(1500L)
+                if (stoppedByUser.get()) break
+                runCatching {
+                    val poll = githubRunnerClient.pollResult(settings, sessionId, etag)
+                    if (poll.etag.isNotBlank()) etag = poll.etag
+                    if (!poll.notModified && !poll.notFound && poll.data != null) {
+                        cloudResult = poll.data
+                    }
+                }
+                if (cloudResult != null) break
+            }
+
+            if (stoppedByUser.get()) {
+                _botMoodState.value = BotMoodState.IDLE
+                _lastMissionSummary.value = "Dihentikan oleh user"
+                return
+            }
+            val resultJson = cloudResult ?: throw IllegalStateException("Timeout menunggu hasil dari GitHub Actions (5 menit).")
+
+            val reportsArr = resultJson.optJSONArray("reports") ?: org.json.JSONArray()
+            for (i in 0 until reportsArr.length()) {
+                val rep = reportsArr.optJSONObject(i) ?: continue
+                val pid = rep.optLong("profileId", 0L)
+                val matchA = assignments.firstOrNull { it.profile.id == pid }
+                repository.insertReport(
+                    ApiReportEntity(
+                        profileId = pid,
+                        profileName = rep.optString("profileName", matchA?.profile?.name ?: "Cloud"),
+                        rowNumber = rep.optInt("rowNumber", 1),
+                        totalRows = rep.optInt("totalRows", 1),
+                        email = matchA?.row?.email.orEmpty(),
+                        nama = matchA?.row?.nama.orEmpty(),
+                        nomor = matchA?.row?.nomor.orEmpty(),
+                        phase = rep.optString("phase", "cloud_api"),
+                        attempt = rep.optInt("attempt", 1),
+                        maxAttempts = rep.optInt("maxAttempts", 1),
+                        durationMs = rep.optLong("durationMs", 0L),
+                        requestUrl = formUrl,
+                        finalUrl = rep.optString("finalUrl", formUrl),
+                        statusCode = rep.optInt("statusCode", 0),
+                        statusText = "",
+                        outcome = if (rep.optString("outcome") == "SUKSES") "SUKSES" else "GAGAL",
+                        kind = rep.optString("kind", "cloud"),
+                        detail = rep.optString("detail", ""),
+                        hasTok = true,
+                        hasTag = false,
+                        sentKeys = "",
+                        responseHeaders = "",
+                        responseBody = ""
+                    )
+                )
+            }
+
+            val logsArr = resultJson.optJSONArray("logs") ?: org.json.JSONArray()
+            for (i in 0 until logsArr.length()) {
+                val l = logsArr.optJSONObject(i) ?: continue
+                appendLog(l.optString("level", "INFO"), l.optString("message", ""))
+            }
+
+            val resultsArr = resultJson.optJSONArray("results") ?: org.json.JSONArray()
+            val succeededRowIds = mutableSetOf<Long>()
+            for (i in 0 until resultsArr.length()) {
+                val r = resultsArr.optJSONObject(i) ?: continue
+                if (r.optString("outcome") == "success") {
+                    val rid = r.optLong("rowId", 0L)
+                    if (rid > 0L) succeededRowIds.add(rid)
+                }
+            }
+
+            var successCount = 0
+            var globalMaxCompleted = -1
+            var globalTotalRows = 0
+            for (i in 0 until resultsArr.length()) {
+                val r = resultsArr.optJSONObject(i) ?: continue
+                val pid = r.optLong("profileId", 0L)
+                val rowId = r.optLong("rowId", 0L)
+                val outcome = r.optString("outcome", "failed")
+                val ok = outcome == "success"
+                val assignment = assignments.firstOrNull { it.profile.id == pid }
+
+                if (ok) {
+                    successCount++
+                    if (rowId > 0L) repository.updateCsvRowStatus(rowId, "SUCCESS")
+                    if (assignment != null) {
+                        val nextRow = if (assignment.row.rowIndex + 1 < assignment.totalRowsInDataset) {
+                            assignment.row.rowIndex + 1
+                        } else {
+                            0
+                        }
+                        if (assignment.usesGlobalDefault) {
+                            if (assignment.row.rowIndex > globalMaxCompleted) {
+                                globalMaxCompleted = assignment.row.rowIndex
+                                globalTotalRows = assignment.totalRowsInDataset
+                            }
+                        } else {
+                            repository.setProfileCsvRowIndex(assignment.profile.id, nextRow)
+                        }
+                    }
+                } else if ((outcome == "failed" || outcome == "closed") && rowId > 0L && rowId !in succeededRowIds) {
+                    repository.updateCsvRowStatus(rowId, "FAILED")
+                }
+
+                if (assignment != null) {
+                    val stepLabel = when (outcome) {
+                        "success" -> "CLOUD SUKSES"
+                        "closed" -> "CLOUD DITUTUP"
+                        else -> "CLOUD GAGAL"
+                    }
+                    updateProfileState(assignment.profile) {
+                        it.copy(
+                            phase = if (ok) RunPhase.SUCCESS else RunPhase.ERROR,
+                            stepLabel = stepLabel,
+                            lastDurationMs = r.optLong("durationMs", 0L),
+                            lastMessage = r.optString("detail", "").take(80)
+                        )
+                    }
+                }
+            }
+
+            val totalCount = resultsArr.length()
+            if (successCount > 0) {
+                if (globalMaxCompleted >= 0 && globalTotalRows > 0) {
+                    val nextGlobal = if (globalMaxCompleted + 1 < globalTotalRows) globalMaxCompleted + 1 else 0
+                    settingsStore.setCurrentCsvIndex(nextGlobal)
+                }
+                _botMoodState.value = BotMoodState.HAPPY
+                _lastMissionSummary.value = "CLOUD SUKSES ($successCount/$totalCount) • Runner dimatikan"
+                _githubRunnerState.value = GithubRunnerState.DONE
+                _githubStatusDetail.value = "Selesai $successCount/$totalCount sukses • Action dihentikan"
+                appendLog(
+                    "OK",
+                    "[BETA GitHub] 😄 CLOUD SUKSES ($successCount/$totalCount profile, ${resultJson.optLong("durationMs", 0L)}ms)!"
+                )
+            } else {
+                _botMoodState.value = BotMoodState.SAD
+                _lastMissionSummary.value = "CLOUD GAGAL (0/$totalCount) • Runner dimatikan"
+                _githubRunnerState.value = GithubRunnerState.DONE
+                _githubStatusDetail.value = "Selesai 0/$totalCount sukses • Action dihentikan"
+                appendLog("ERR", "[BETA GitHub] 😢 Semua profile gagal / form ditutup.")
+            }
+
+            if (settings.autoSendWaReport && totalCount > 0) {
+                scope.launch {
+                    delay(450L)
+                    sendStatusReportToWaWeb(isManualTest = false)
+                }
+            }
+        } catch (ce: CancellationException) {
+            _botMoodState.value = BotMoodState.IDLE
+            throw ce
+        } catch (t: Throwable) {
+            val msg = t.message ?: "Gagal menjalankan cloud runner."
+            _githubRunnerState.value = GithubRunnerState.ERROR
+            _githubStatusDetail.value = msg
+            _botMoodState.value = BotMoodState.SAD
+            _lastMissionSummary.value = "CLOUD ERROR • ${msg.take(36)}"
+            appendLog("ERR", "[BETA GitHub] $msg")
+        } finally {
+            githubSessionId = ""
+            githubRunId = ""
+            githubArmJob = null
+            withContext(NonCancellable) {
+                githubRunnerClient.cancelRunAndCleanup(settings, sessionId, runId, "mission_finished")
             }
         }
     }

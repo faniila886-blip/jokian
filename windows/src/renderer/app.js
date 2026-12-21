@@ -1007,6 +1007,49 @@
     setInputIfIdle($('autoSendWaGroupInput'), settings.autoSendWaGroupName || 'simulasi');
     setInputIfIdle($('autoSendWaFormatSelect'), settings.autoSendWaFormat || 'TEXT');
 
+    // BETA GitHub Actions Cloud Runner settings & live badge
+    const ghOn = Boolean(settings.githubBetaEnabled);
+    const ghCheck = $('githubBetaCheck');
+    if (ghCheck) ghCheck.checked = ghOn;
+    const ghLabel = $('githubBetaToggleLabel');
+    if (ghLabel) {
+      ghLabel.textContent = ghOn ? 'ON' : 'OFF';
+      ghLabel.style.color = ghOn ? 'var(--amber)' : 'var(--muted)';
+    }
+    setInputIfIdle($('githubOwnerInput'), settings.githubOwner || '');
+    setInputIfIdle($('githubRepoInput'), settings.githubRepo || '');
+    setInputIfIdle($('githubBranchInput'), settings.githubBranch || 'main');
+    setInputIfIdle($('githubWorkflowInput'), settings.githubWorkflowFile || 'gform-beta-runner.yml');
+    setInputIfIdle($('githubTokenInput'), settings.githubToken || '');
+    setInputIfIdle($('githubMaxMinutesInput'), settings.githubMaxMinutes || 120);
+
+    const ghBadge = $('githubRunnerStatusBadge');
+    const ghSub = $('githubRunnerStatusSub');
+    if (ghBadge && ghSub) {
+      const ghState = state.githubRunnerState || 'IDLE';
+      if (!ghOn) {
+        ghBadge.className = 'badge muted';
+        ghBadge.textContent = 'STABIL LOKAL';
+        ghSub.textContent = 'OFF = Mode Stabil (Lokal). ON = Pantau WA tetap di aplikasi, tembak API dari server GitHub private repo.';
+      } else {
+        const cls = ghState === 'STANDBY' ? 'green'
+          : ghState === 'DISPATCHING' || ghState === 'FIRING' ? 'amber'
+            : ghState === 'DONE' ? 'cyan'
+              : ghState === 'ERROR' ? 'red' : 'muted';
+        const labelMap = {
+          IDLE: 'BETA SIAP',
+          DISPATCHING: 'MEMICU RUNNER',
+          STANDBY: 'STANDBY CLOUD',
+          FIRING: 'MENEMBAK CLOUD',
+          DONE: 'SELESAI (MATI)',
+          ERROR: 'ERROR'
+        };
+        ghBadge.className = `badge ${cls}`;
+        ghBadge.textContent = labelMap[ghState] || ghState;
+        ghSub.textContent = state.githubStatusDetail || 'Runner otomatis berhenti & dibatalkan setelah misi selesai (hemat kuota).';
+      }
+    }
+
     // WA Web toolbar
     $('waStatusDot').className = `dot ${state.isBurstRunning ? 'amber' : state.isWaWebConnected ? 'green' : 'amber'}`;
     $('waStatusTitle').textContent = state.isWaWebConnected ? 'WA Web • Terhubung' : 'WA Web • Login';
@@ -1599,6 +1642,46 @@
       showToast(res?.message || (res?.ok ? 'Laporan terkirim!' : 'Gagal mengirim laporan ke WA Web.'));
     } catch {
       showToast('Gagal mengirim laporan ke WA Web.');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  });
+
+  // BETA GitHub Actions Cloud Runner controls
+  function readGithubFormPatch() {
+    const rawMin = parseInt($('githubMaxMinutesInput').value, 10);
+    return {
+      githubOwner: String($('githubOwnerInput').value || '').trim(),
+      githubRepo: String($('githubRepoInput').value || '').trim(),
+      githubBranch: String($('githubBranchInput').value || 'main').trim() || 'main',
+      githubWorkflowFile: String($('githubWorkflowInput').value || 'gform-beta-runner.yml').trim() || 'gform-beta-runner.yml',
+      githubToken: String($('githubTokenInput').value || '').trim(),
+      githubMaxMinutes: Number.isFinite(rawMin) ? Math.min(350, Math.max(5, rawMin)) : 120
+    };
+  }
+  $('githubBetaCheck').addEventListener('change', async (e) => {
+    const enabled = Boolean(e.target.checked);
+    await api.updateSettings({ ...readGithubFormPatch(), githubBetaEnabled: enabled });
+    showToast(enabled ? 'Mode BETA GitHub Runner: AKTIF' : 'Kembali ke Mode Stabil (Lokal)');
+  });
+  $('saveGithubConfigBtn').addEventListener('click', async () => {
+    const patch = readGithubFormPatch();
+    $('githubMaxMinutesInput').value = String(patch.githubMaxMinutes);
+    await api.updateSettings(patch);
+    showToast('Pengaturan GitHub Runner disimpan');
+  });
+  $('testGithubConnBtn').addEventListener('click', async () => {
+    await api.updateSettings(readGithubFormPatch());
+    const btn = $('testGithubConnBtn');
+    btn.disabled = true;
+    const prevText = btn.textContent;
+    btn.textContent = 'Mengecek...';
+    try {
+      const res = await api.testGithubConnection();
+      showToast(res?.message || (res?.ok ? 'Terhubung ke repo private!' : 'Gagal terhubung ke GitHub.'));
+    } catch {
+      showToast('Gagal menguji koneksi GitHub.');
     } finally {
       btn.disabled = false;
       btn.textContent = prevText;

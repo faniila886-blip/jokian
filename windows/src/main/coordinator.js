@@ -9,6 +9,7 @@ const { GoogleFormApiEngine } = require('./formEngine');
 const csvParser = require('./csvParser');
 const { inspectCsvSource, downloadCsvItem } = require('./csvLinkImporter');
 const { fmtStamp, buildStatusEntries, buildStatusDataContent } = require('./reportExporter');
+const { GithubRunnerClient, normalizeConfig } = require('./githubRunnerClient');
 
 function pad(n, w = 2) {
   return String(n).padStart(w, '0');
@@ -53,6 +54,16 @@ class AutomationCoordinator {
     this.clipboardTimer = null;
     this.broadcastTimer = null;
     this.waReportSender = null;
+
+    // BETA GitHub Actions Cloud Runner state
+    this.githubClient = new GithubRunnerClient();
+    this.githubRunnerState = 'IDLE'; // IDLE | DISPATCHING | STANDBY | FIRING | DONE | ERROR
+    this.githubStatusDetail = 'Mode Stabil (Lokal)';
+    this.githubSessionId = '';
+    this.githubRunId = '';
+    this.githubStatusTimer = null;
+    this.githubStatusEtag = '';
+    this.githubArmPromise = null;
 
     const osName = process.platform === 'linux' ? 'Linux' : process.platform === 'darwin' ? 'macOS' : 'Windows';
     const verTag = this.appVersion ? ` v${this.appVersion}` : '';
@@ -125,7 +136,10 @@ class AutomationCoordinator {
       lastCaughtLink: this.lastCaughtLink,
       platform: process.platform,
       platformLabel: process.platform === 'linux' ? 'LINUX' : process.platform === 'darwin' ? 'MACOS' : 'WINDOWS',
-      appVersion: this.appVersion
+      appVersion: this.appVersion,
+      githubRunnerState: this.githubRunnerState,
+      githubStatusDetail: this.githubStatusDetail,
+      githubRunId: this.githubRunId
     };
   }
 
@@ -149,6 +163,8 @@ class AutomationCoordinator {
   }
 
   dispose() {
+    this.stopCloudStatusPoller();
+    this.cleanupCloudRunnerOnExit();
     if (this.clipboardTimer) {
       clearInterval(this.clipboardTimer);
       this.clipboardTimer = null;
@@ -284,6 +300,19 @@ class AutomationCoordinator {
       return { ok: false };
     }
 
+    const settings = this.store.getSettings();
+    const useCloudBeta = Boolean(settings.githubBetaEnabled);
+    if (useCloudBeta) {
+      const cfg = normalizeConfig(settings);
+      if (!cfg.ok) {
+        this.githubRunnerState = 'ERROR';
+        this.githubStatusDetail = cfg.error;
+        this.appendLog('ERR', `[BETA GitHub] ${cfg.error}`);
+        this.scheduleBroadcast(true);
+        return { ok: false };
+      }
+    }
+
     this.recentLinkTimestamps.clear();
     try { this.lastClipboardText = clipboard.readText() || ''; } catch { /* ignore */ }
     this.store.updateSettings({ lastHrefMatched: '', isWatcherArmed: true });
@@ -292,25 +321,37 @@ class AutomationCoordinator {
     this.botMoodState = 'WATCHING';
     this.lastMissionSummary = '';
 
-    const settings = this.store.getSettings();
     const mode = settings.waLinkSourceMode || 'WA_WEB';
     const sourceDesc = mode === 'WA_WEB'
       ? `Sumber=WA Web (${this.isWaWebConnected ? 'ONLINE' : 'BELUM LOGIN'})`
       : mode === 'CLIPBOARD'
         ? 'Sumber=Clipboard PC (ON)'
         : `Sumber=Keduanya (Web=${this.isWaWebConnected ? 'ON' : 'OFF'}, Clip=ON)`;
+    const engineLabel = useCloudBeta ? 'BETA GITHUB' : 'STABIL LOKAL';
     const summary = assignments.map((a) => `${a.profile.name}→${a.dataset.name}#${a.row.rowIndex + 1}`).join(', ');
     this.appendLog(
       'OK',
-      `Watcher AKTIF Single-Run (${assignments.length} profile serentak | ${settings.spamMode ? 'MODE NGENGKEL' : `NORMAL ${settings.apiMaxAttempts}x`} | ${sourceDesc}): ${summary}. Menunggu link forms.gle/...`
+      `Watcher AKTIF [${engineLabel}] (${assignments.length} profile serentak | ${settings.spamMode ? 'MODE NGENGKEL' : `NORMAL ${settings.apiMaxAttempts}x`} | ${sourceDesc}): ${summary}. Menunggu link forms.gle/...`
     );
     if ((mode === 'WA_WEB' || mode === 'BOTH') && !this.isWaWebConnected) {
       this.appendLog('WARN', 'WA Web belum login/terhubung. Buka tab WA Web untuk scan QR atau tautkan nomor telepon.');
     }
 
-    for (const item of assignments) {
-      if (hasSapisidAuth(item.profile)) {
-        this.prewarmPhotoForRow(item.row, item.profile);
+    if (useCloudBeta) {
+      const sessionId = `gf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      this.githubSessionId = sessionId;
+      this.githubRunId = '';
+      this.githubStatusEtag = '';
+      this.githubRunnerState = 'DISPATCHING';
+      this.githubStatusDetail = 'Mengirim sesi & menyalakan runner GitHub...';
+      this.githubArmPromise = this.armCloudRunner(sessionId, assignments, settings);
+    } else {
+      this.githubRunnerState = 'IDLE';
+      this.githubStatusDetail = 'Mode Stabil (Lokal)';
+      for (const item of assignments) {
+        if (hasSapisidAuth(item.profile)) {
+          this.prewarmPhotoForRow(item.row, item.profile);
+        }
       }
     }
 
@@ -330,7 +371,139 @@ class AutomationCoordinator {
     this.lastMissionSummary = 'Dihentikan oleh user';
     this.store.updateSettings({ isWatcherArmed: false });
     this.appendLog('WARN', 'Watcher & tembakan dihentikan oleh user.');
+    this.stopCloudRunnerAsync('stopped_by_user');
     this.scheduleBroadcast(true);
+  }
+
+  stopCloudStatusPoller() {
+    if (this.githubStatusTimer) {
+      clearInterval(this.githubStatusTimer);
+      this.githubStatusTimer = null;
+    }
+  }
+
+  startCloudStatusPoller(sessionId) {
+    this.stopCloudStatusPoller();
+    this.githubStatusTimer = setInterval(async () => {
+      if (this.githubSessionId !== sessionId || this.isBurstRunning || this.stoppedByUser) {
+        this.stopCloudStatusPoller();
+        return;
+      }
+      try {
+        const res = await this.githubClient.pollStatus(this.store.getSettings(), this.githubStatusEtag);
+        if (res.notModified || !res.data) return;
+        this.githubStatusEtag = res.etag || this.githubStatusEtag;
+        if (res.data.sessionId !== sessionId) return;
+        if (res.data.runId) this.githubRunId = String(res.data.runId);
+        if (res.data.state === 'STANDBY') {
+          this.githubRunnerState = 'STANDBY';
+          this.githubStatusDetail = `Siap di GitHub (${res.data.profileCount || 0} profile, ${res.data.prewarmedPhotos || 0} foto pre-warmed)`;
+          this.scheduleBroadcast(true);
+        } else if (res.data.state === 'ERROR') {
+          this.githubRunnerState = 'ERROR';
+          this.githubStatusDetail = res.data.detail || 'Runner GitHub error';
+          this.stopCloudStatusPoller();
+          this.scheduleBroadcast(true);
+        } else if (res.data.state === 'TIMEOUT' || res.data.state === 'STOPPED') {
+          this.githubRunnerState = 'IDLE';
+          this.githubStatusDetail = res.data.state === 'TIMEOUT' ? 'Timeout batas menit tercapai' : 'Runner dihentikan';
+          this.githubSessionId = '';
+          this.githubRunId = '';
+          this.stopCloudStatusPoller();
+          this.scheduleBroadcast(true);
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 2500);
+  }
+
+  async armCloudRunner(sessionId, assignments, settings) {
+    try {
+      this.appendLog('INFO', `[BETA GitHub] Menyalakan cloud runner (batas ${settings.githubMaxMinutes || 120} menit)...`);
+      const { runId, maxMinutes } = await this.githubClient.uploadSessionAndDispatch({
+        settings,
+        sessionId,
+        assignments
+      });
+      if (this.githubSessionId !== sessionId || this.stoppedByUser) {
+        await this.githubClient.cancelRunAndCleanup({ settings, sessionId, runId, reason: 'cancelled_during_arm' });
+        return false;
+      }
+      this.githubRunId = runId || '';
+      this.githubRunnerState = 'STANDBY';
+      this.githubStatusDetail = runId
+        ? `Runner aktif (#${runId.slice(-6)}) • menunggu pre-warm (max ${maxMinutes}m)`
+        : `Runner dipicu • menunggu pre-warm (max ${maxMinutes}m)`;
+      this.appendLog('OK', `[BETA GitHub] Cloud runner dipicu${runId ? ` (Run ID: ${runId})` : ''}. Menunggu link dari WA...`);
+      this.startCloudStatusPoller(sessionId);
+      this.scheduleBroadcast(true);
+      return true;
+    } catch (err) {
+      if (this.githubSessionId !== sessionId) return false;
+      const msg = err?.message || 'Gagal menyalakan runner GitHub.';
+      this.githubRunnerState = 'ERROR';
+      this.githubStatusDetail = msg;
+      this.githubSessionId = '';
+      this.githubRunId = '';
+      this.isWatcherArmedFast = false;
+      this.store.updateSettings({ isWatcherArmed: false });
+      this.botMoodState = 'SAD';
+      this.lastMissionSummary = `BETA GitHub gagal • ${msg.slice(0, 42)}`;
+      this.appendLog('ERR', `[BETA GitHub] ${msg}`);
+      this.scheduleBroadcast(true);
+      return false;
+    }
+  }
+
+  stopCloudRunnerAsync(reason = 'stopped') {
+    this.stopCloudStatusPoller();
+    const sid = this.githubSessionId;
+    const rid = this.githubRunId;
+    const wasActive = Boolean(sid || rid || this.githubRunnerState === 'DISPATCHING' || this.githubRunnerState === 'STANDBY' || this.githubRunnerState === 'FIRING');
+    this.githubSessionId = '';
+    this.githubRunId = '';
+    if (!wasActive) return;
+
+    this.githubRunnerState = 'IDLE';
+    this.githubStatusDetail = 'Membatalkan GitHub Action & menghapus sesi...';
+    const settings = this.store.getSettings();
+    this.githubClient.cancelRunAndCleanup({ settings, sessionId: sid, runId: rid, reason })
+      .then(() => {
+        if (this.githubRunnerState === 'IDLE') {
+          this.githubStatusDetail = 'Runner dibatalkan & sesi dibersihkan (kuota aman)';
+          this.appendLog('INFO', '[BETA GitHub] Action dibatalkan & runner/session.json telah dibersihkan.');
+          this.scheduleBroadcast(true);
+        }
+      })
+      .catch(() => {});
+  }
+
+  cleanupCloudRunnerOnExit() {
+    if (!this.githubSessionId && !this.githubRunId) return;
+    const sid = this.githubSessionId;
+    const rid = this.githubRunId;
+    this.githubSessionId = '';
+    this.githubRunId = '';
+    this.githubClient.cancelRunAndCleanup({
+      settings: this.store.getSettings(),
+      sessionId: sid,
+      runId: rid,
+      reason: 'app_exit'
+    }).catch(() => {});
+  }
+
+  async testGithubConnection() {
+    const res = await this.githubClient.testConnection(this.store.getSettings());
+    if (res.ok) {
+      this.githubStatusDetail = res.message;
+      this.appendLog('OK', `[BETA GitHub] ${res.message}`);
+    } else {
+      this.githubStatusDetail = res.message;
+      this.appendLog('ERR', `[BETA GitHub] ${res.message}`);
+    }
+    this.scheduleBroadcast(true);
+    return res;
   }
 
   prewarmPhotoForRow(row, profile) {
@@ -379,7 +552,7 @@ class AutomationCoordinator {
 
     this.isWatcherArmedFast = false;
     this.store.updateSettings({ isWatcherArmed: false, lastFormUrl: url, lastHrefMatched: url });
-    this.launchParallelFormBurst(url);
+    this.launchParallelFormBurst(url, source);
   }
 
   fireManualLink(url, source = 'MANUAL') {
@@ -390,7 +563,7 @@ class AutomationCoordinator {
     }
     this.lastCaughtLink = { url: clean, sender: source, source, timestamp: Date.now() };
     this.store.updateSettings({ lastFormUrl: clean, lastHrefMatched: clean });
-    this.launchParallelFormBurst(clean);
+    this.launchParallelFormBurst(clean, source);
   }
 
   simulateWhatsAppMessage(rawMessage, sender) {
@@ -405,7 +578,7 @@ class AutomationCoordinator {
     }
   }
 
-  async launchParallelFormBurst(formUrl) {
+  async launchParallelFormBurst(formUrl, source = 'WA') {
     if (this.isBurstRunning) {
       this.appendLog('WARN', 'Tembakan sedang berjalan, tunggu selesai atau tekan Stop.');
       return;
@@ -427,6 +600,10 @@ class AutomationCoordinator {
         return;
       }
       const settings = this.store.getSettings();
+      if (settings.githubBetaEnabled) {
+        await this.launchCloudFormBurst(formUrl, source, assignments, settings);
+        return;
+      }
       this.appendLog(
         'INFO',
         `🚀 MULTI-API SERENTAK (${assignments.length} profile) menembak ${formUrl} | ${settings.spamMode ? 'SPAM NGENGKEL' : `NORMAL ${settings.apiMaxAttempts}x`}`
@@ -575,6 +752,197 @@ class AutomationCoordinator {
       this.isWatcherArmedFast = false;
       this.isBurstRunning = false;
       this.store.updateSettings({ isWatcherArmed: false });
+      this.scheduleBroadcast(true);
+    }
+  }
+
+  async launchCloudFormBurst(formUrl, source, assignments, settings) {
+    this.stopCloudStatusPoller();
+    let sessionId = this.githubSessionId;
+    let runId = this.githubRunId;
+
+    const states = {};
+    for (const a of assignments) {
+      states[a.profile.id] = {
+        profileId: a.profile.id,
+        profileName: a.profile.name,
+        profileEmail: a.profile.googleEmail,
+        phase: 'RUNNING',
+        stepLabel: 'CLOUD RUN',
+        lastDurationMs: null,
+        lastMessage: 'Menunggu hasil GitHub Actions...'
+      };
+    }
+    this.profileStates = states;
+    this.githubRunnerState = 'FIRING';
+    this.githubStatusDetail = 'Mengirim sinyal FIRE ke GitHub Actions...';
+    this.scheduleBroadcast(true);
+
+    try {
+      if (this.githubArmPromise) {
+        await this.githubArmPromise;
+        this.githubArmPromise = null;
+        sessionId = this.githubSessionId;
+        runId = this.githubRunId;
+      }
+
+      if (!sessionId) {
+        sessionId = `gf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        this.githubSessionId = sessionId;
+        this.appendLog('INFO', '[BETA GitHub] Menyalakan runner on-demand untuk tembakan ini...');
+        const dispatched = await this.githubClient.uploadSessionAndDispatch({ settings, sessionId, assignments });
+        runId = dispatched.runId || '';
+        this.githubRunId = runId;
+      }
+
+      if (this.stoppedByUser) return;
+
+      this.appendLog('WA', `[BETA GitHub] Mengirim sinyal FIRE ke cloud runner (${assignments.length} profile)...`);
+      await this.githubClient.sendFireCommand({ settings, sessionId, url: formUrl, source });
+      this.githubStatusDetail = 'Menembak di server GitHub, menunggu hasil...';
+      this.scheduleBroadcast(true);
+
+      const deadline = Date.now() + 5 * 60 * 1000;
+      let etag = '';
+      let cloudResult = null;
+      while (Date.now() < deadline && !this.stoppedByUser) {
+        await new Promise((r) => setTimeout(r, 1500));
+        if (this.stoppedByUser) break;
+        try {
+          const poll = await this.githubClient.pollResult(settings, sessionId, etag);
+          if (poll.etag) etag = poll.etag;
+          if (poll.ready && poll.data) {
+            cloudResult = poll.data;
+            break;
+          }
+        } catch {
+          // retry next tick
+        }
+      }
+
+      if (this.stoppedByUser) {
+        this.botMoodState = 'IDLE';
+        this.lastMissionSummary = 'Dihentikan oleh user';
+        return;
+      }
+      if (!cloudResult) {
+        throw new Error('Timeout menunggu hasil dari GitHub Actions (5 menit).');
+      }
+
+      const rawReports = Array.isArray(cloudResult.reports) ? cloudResult.reports : [];
+      for (const rep of rawReports) {
+        const matchA = assignments.find((x) => x.profile.id === rep.profileId);
+        this.store.insertReport({
+          profileId: rep.profileId,
+          profileName: rep.profileName || matchA?.profile?.name || 'Cloud',
+          rowNumber: rep.rowNumber || 1,
+          totalRows: rep.totalRows || 1,
+          email: matchA?.row?.email || '',
+          nama: matchA?.row?.nama || '',
+          nomor: matchA?.row?.nomor || '',
+          phase: rep.phase || 'cloud_api',
+          attempt: rep.attempt || 1,
+          maxAttempts: rep.maxAttempts || 1,
+          durationMs: rep.durationMs || 0,
+          requestUrl: formUrl,
+          finalUrl: rep.finalUrl || formUrl,
+          statusCode: rep.statusCode || 0,
+          statusText: '',
+          outcome: rep.outcome === 'SUKSES' ? 'SUKSES' : 'GAGAL',
+          kind: rep.kind || 'cloud',
+          detail: rep.detail || '',
+          hasTok: true,
+          hasTag: false,
+          sentKeys: '',
+          responseHeaders: '',
+          responseBody: ''
+        });
+      }
+
+      const rawLogs = Array.isArray(cloudResult.logs) ? cloudResult.logs : [];
+      for (const l of rawLogs) {
+        this.appendLog(l.level || 'INFO', l.message || '');
+      }
+
+      const results = Array.isArray(cloudResult.results) ? cloudResult.results : [];
+      const succeededRowIds = new Set(
+        results.filter((r) => r.outcome === 'success' && r.rowId).map((r) => r.rowId)
+      );
+      let successCount = 0;
+      let globalMaxCompleted = -1;
+      let globalTotalRows = 0;
+
+      for (const res of results) {
+        const assignment = assignments.find((a) => a.profile.id === res.profileId);
+        const ok = res.outcome === 'success';
+        if (ok) {
+          successCount++;
+          if (res.rowId) this.store.updateCsvRow(res.rowId, { status: 'SUCCESS' });
+          if (assignment) {
+            const nextRow = (assignment.row.rowIndex + 1 < assignment.totalRowsInDataset) ? assignment.row.rowIndex + 1 : 0;
+            if (assignment.usesGlobalDefault) {
+              if (assignment.row.rowIndex > globalMaxCompleted) {
+                globalMaxCompleted = assignment.row.rowIndex;
+                globalTotalRows = assignment.totalRowsInDataset;
+              }
+            } else {
+              this.store.updateProfile(assignment.profile.id, { selectedCsvRowIndex: nextRow });
+            }
+          }
+        } else if ((res.outcome === 'failed' || res.outcome === 'closed') && res.rowId && !succeededRowIds.has(res.rowId)) {
+          this.store.updateCsvRow(res.rowId, { status: 'FAILED' });
+        }
+
+        const stepLabel = ok ? 'SUKSES' : res.outcome === 'closed' ? 'DITUTUP' : 'GAGAL';
+        this.profileStates = {
+          ...this.profileStates,
+          [res.profileId]: {
+            profileId: res.profileId,
+            profileName: res.profileName || assignment?.profile?.name || 'Cloud',
+            profileEmail: assignment?.profile?.googleEmail || '',
+            phase: ok ? 'SUCCESS' : 'ERROR',
+            stepLabel: `CLOUD ${stepLabel}`,
+            lastDurationMs: res.durationMs || 0,
+            lastMessage: String(res.detail || '').slice(0, 90)
+          }
+        };
+      }
+
+      if (successCount > 0) {
+        if (globalMaxCompleted >= 0 && globalTotalRows > 0) {
+          const nextGlobal = (globalMaxCompleted + 1 < globalTotalRows) ? globalMaxCompleted + 1 : 0;
+          this.store.updateSettings({ currentCsvIndex: nextGlobal });
+        }
+        this.botMoodState = 'HAPPY';
+        this.lastMissionSummary = `CLOUD SUKSES (${successCount}/${results.length}) • Runner dimatikan`;
+        this.githubRunnerState = 'DONE';
+        this.githubStatusDetail = `Selesai ${successCount}/${results.length} sukses • Action dihentikan`;
+        this.appendLog('OK', `[BETA GitHub] 😄 CLOUD SUKSES (${successCount}/${results.length} profile, ${cloudResult.durationMs || 0}ms)!`);
+      } else {
+        this.botMoodState = 'SAD';
+        this.lastMissionSummary = `CLOUD GAGAL (0/${results.length}) • Runner dimatikan`;
+        this.githubRunnerState = 'DONE';
+        this.githubStatusDetail = `Selesai 0/${results.length} sukses • Action dihentikan`;
+        this.appendLog('ERR', '[BETA GitHub] 😢 Semua profile gagal / form ditutup.');
+      }
+
+      if (Boolean(settings.autoSendWaReport) && results.length > 0) {
+        setTimeout(() => {
+          this.sendStatusReportViaWaWeb(false).catch(() => {});
+        }, 450);
+      }
+    } catch (err) {
+      const msg = err?.message || 'Gagal menjalankan cloud runner.';
+      this.githubRunnerState = 'ERROR';
+      this.githubStatusDetail = msg;
+      this.botMoodState = 'SAD';
+      this.lastMissionSummary = `CLOUD ERROR • ${msg.slice(0, 38)}`;
+      this.appendLog('ERR', `[BETA GitHub] ${msg}`);
+    } finally {
+      this.githubSessionId = '';
+      this.githubRunId = '';
+      this.githubArmPromise = null;
+      this.githubClient.cancelRunAndCleanup({ settings, sessionId, runId, reason: 'mission_finished' }).catch(() => {});
       this.scheduleBroadcast(true);
     }
   }

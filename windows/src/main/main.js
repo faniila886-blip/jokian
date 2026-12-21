@@ -902,6 +902,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle('wa-web:scan', () => { triggerWaWebScan(); return { ok: true }; });
   ipcMain.handle('wa-web:send-status-report-now', () => coordinator.sendStatusReportViaWaWeb(true));
+  ipcMain.handle('github:test-connection', () => coordinator.testGithubConnection());
 
   // Overlay & Window controls
   ipcMain.handle('overlay:toggle', () => { toggleOverlayWindow(); return { ok: true }; });
@@ -947,6 +948,7 @@ if (gotLock) {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  coordinator?.cleanupCloudRunnerOnExit();
   store?.saveNow();
 });
 
