@@ -604,15 +604,21 @@ class WaWebHostManager(
 
   function norm(s) { return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
 
-  function clickEl(el) {
+  function clickEl(el, keepExact) {
     if (!el) return false;
     try {
-      var target = el.closest('button, [role="button"], [role="listitem"], [role="row"]') || el;
+      var target = keepExact ? el : (el.closest('[data-testid="cell-frame-container"], [role="gridcell"], button, [role="button"], [role="listitem"], [role="row"]') || el);
+      try { if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) {}
       var rect = target.getBoundingClientRect();
-      var opts = { bubbles: true, cancelable: true, view: window, clientX: rect.left + Math.max(1, rect.width / 2), clientY: rect.top + Math.max(1, rect.height / 2) };
+      var cx = rect.left + Math.max(1, rect.width / 2);
+      var cy = rect.top + Math.max(1, rect.height / 2);
+      var opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1 };
+      try { target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true })); } catch (e) {}
       target.dispatchEvent(new MouseEvent('mousedown', opts));
-      target.dispatchEvent(new MouseEvent('mouseup', opts));
-      target.click();
+      try { target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true })); } catch (e) {}
+      target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 0 }));
+      target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 0 }));
+      if (typeof target.click === 'function') target.click();
       return true;
     } catch (e) {
       try { el.click(); return true; } catch (e2) { return false; }
@@ -623,32 +629,100 @@ class WaWebHostManager(
     return !!(document.querySelector('#pane-side') || document.querySelector('[data-testid="chat-list"]') || document.querySelector('[data-icon="new-chat-outline"]') || document.querySelector('[data-icon="chats-filled"]'));
   }
 
+  function isLikelySubtitle(raw) {
+    var t = norm(raw);
+    if (!t) return true;
+    return (t.indexOf('click here for') >= 0 || t.indexOf('klik di sini untuk') >= 0 || t.indexOf('tap here for') >= 0 || t.indexOf('ketuk di sini untuk') >= 0 || t.indexOf('last seen') >= 0 || t.indexOf('terakhir dilihat') >= 0 || t === 'online' || t === 'typing...' || t === 'mengetik...' || t.indexOf('typing…') >= 0 || t.indexOf('mengetik…') >= 0 || t.indexOf('recording audio') >= 0 || t.indexOf('merekam audio') >= 0);
+  }
+
   function getOpenTitle() {
     var hdr = document.querySelector('#main header');
     if (!hdr) return '';
-    var t = hdr.querySelector('span[title], [data-testid="conversation-info-header-chat-title"]');
-    return t ? (t.getAttribute('title') || t.textContent || '').trim() : '';
+    var sels = ['[data-testid="conversation-info-header-chat-title"]', 'div[role="button"] span[dir="auto"][title]', 'div[role="button"] span[dir="auto"]'];
+    for (var s = 0; s < sels.length; s++) {
+      var list = hdr.querySelectorAll(sels[s]);
+      for (var i = 0; i < list.length; i++) {
+        var raw = (list[i].getAttribute('title') || list[i].textContent || '').trim();
+        if (raw && !isLikelySubtitle(raw)) return raw;
+      }
+    }
+    var fb = hdr.querySelectorAll('span[title], h1, h2');
+    for (var j = 0; j < fb.length; j++) {
+      var r2 = (fb[j].getAttribute('title') || fb[j].textContent || '').trim();
+      if (r2 && !isLikelySubtitle(r2)) return r2;
+    }
+    return '';
+  }
+
+  function isOpenMatching(name) {
+    var actual = norm(getOpenTitle());
+    var target = norm(name);
+    if (!actual || !target) return false;
+    return actual === target || (target.length >= 2 && actual.indexOf(target) >= 0);
+  }
+
+  function hasComposer() {
+    return !!(document.querySelector('#main footer div[contenteditable="true"][role="textbox"]') || document.querySelector('#main footer [data-testid="conversation-compose-box-input"]') || document.querySelector('#main footer div[contenteditable="true"]'));
+  }
+
+  function extractRowTitle(row) {
+    if (!row) return null;
+    var exp = row.querySelector('[data-testid="cell-frame-title"] span[title], [data-testid="cell-frame-title"] span[dir="auto"], [data-testid="cell-frame-title"]');
+    if (exp) {
+      var et = (exp.getAttribute('title') || exp.textContent || '').trim();
+      if (et) return { text: et, el: exp };
+    }
+    var spans = row.querySelectorAll('span[title]');
+    for (var i = 0; i < spans.length; i++) {
+      var sp = spans[i];
+      if (sp.closest('[data-testid="cell-frame-secondary"]') || sp.closest('[data-testid="last-msg-status"]') || sp.closest('[data-testid="msg-meta"]') || sp.closest('.matched-text')) continue;
+      var txt = (sp.getAttribute('title') || '').trim();
+      if (!txt) continue;
+      if (/^\d{1,2}[:.]\d{2}(\s?[ap]m)?$/i.test(txt)) continue;
+      if (/^\d+$/.test(txt)) continue;
+      return { text: txt, el: sp };
+    }
+    return null;
   }
 
   function findRow(name) {
     var target = norm(name);
     var pane = document.querySelector('#pane-side');
     if (!pane || !target) return null;
-    var nodes = pane.querySelectorAll('span[title]');
+    var rows = pane.querySelectorAll('[role="row"], [role="listitem"], [data-testid="cell-frame-container"]');
+    var exact = null;
     var partial = null;
-    for (var i = 0; i < nodes.length; i++) {
-      var title = norm(nodes[i].getAttribute('title'));
-      if (!title) continue;
-      var row = nodes[i].closest('[role="listitem"], [role="row"], [data-testid="cell-frame-container"]') || nodes[i];
-      if (title === target) return row;
-      if (!partial && title.indexOf(target) >= 0) partial = row;
+    var seen = [];
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i].closest('[data-testid="cell-frame-container"]') || rows[i];
+      if (seen.indexOf(row) >= 0) continue;
+      seen.push(row);
+      var cand = extractRowTitle(row);
+      if (!cand) continue;
+      var tn = norm(cand.text);
+      if (!tn) continue;
+      if (tn === target) { exact = { row: row, titleEl: cand.el, title: cand.text }; break; }
+      if (!partial && target.length >= 2 && tn.indexOf(target) >= 0) partial = { row: row, titleEl: cand.el, title: cand.text };
     }
-    return partial;
+    return exact || partial;
   }
 
-  function setEditable(el, val) {
+  function setSearchValue(el, val) {
     if (!el) return;
     el.focus();
+    var str = String(val || '');
+    var tag = String(el.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea') {
+      try {
+        var proto = tag === 'textarea' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.set) desc.set.call(el, str); else el.value = str;
+      } catch (e) { el.value = str; }
+      try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
+      try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+      try { el.dispatchEvent(new InputEvent('input', { bubbles: true, data: str, inputType: str ? 'insertText' : 'deleteContentBackward' })); } catch (e) {}
+      return;
+    }
     try {
       var sel = window.getSelection();
       var range = document.createRange();
@@ -657,56 +731,106 @@ class WaWebHostManager(
       sel.addRange(range);
       document.execCommand('delete', false, null);
     } catch (e) {}
-    try { document.execCommand('insertText', false, val); } catch (e) {}
-    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, data: val, inputType: 'insertText' })); } catch (e) {}
+    if (str) { try { document.execCommand('insertText', false, str); } catch (e) {} }
+    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, data: str, inputType: str ? 'insertText' : 'deleteContentBackward' })); } catch (e) {}
+  }
+
+  function findSearchInput() {
+    var sels = ['#side input[type="text"]', '#side input[type="search"]', '#side input[role="textbox"]', 'input[data-testid="chat-list-search"]', 'input[aria-label*="Search" i]', 'input[aria-label*="Cari" i]', 'input[placeholder*="Search" i]', 'input[placeholder*="Cari" i]', '#side [contenteditable="true"][data-tab="3"]', '[data-testid="chat-list-search"]', '#side div[contenteditable="true"][role="textbox"]', '#side div[contenteditable="true"]'];
+    for (var s = 0; s < sels.length; s++) {
+      var c = document.querySelector(sels[s]);
+      if (c) {
+        var r = c.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) return c;
+      }
+    }
+    return null;
+  }
+
+  async function ensureSearchInput() {
+    var el = findSearchInput();
+    if (el) return el;
+    var bs = ['#side button[aria-label*="Search" i]', '#side button[aria-label*="Cari" i]', 'button[data-testid="chat-list-search"]', '#side span[data-icon="search"]'];
+    for (var i = 0; i < bs.length; i++) {
+      var b = document.querySelector(bs[i]);
+      if (b) { clickEl(b, false); await sleep(300); el = findSearchInput(); if (el) return el; }
+    }
+    return null;
+  }
+
+  function clearSearchUi(searchEl) {
+    try {
+      var cancelBtn = document.querySelector('#side button[aria-label*="Cancel" i], #side button[aria-label*="Batal" i], #side button[aria-label*="Clear" i], #side button[aria-label*="Hapus" i], #side span[data-icon="x-alt"], #side span[data-icon="search-back"], #side span[data-icon="back"]');
+      if (cancelBtn) { clickEl(cancelBtn, false); return; }
+    } catch (e) {}
+    if (searchEl) { try { setSearchValue(searchEl, ''); } catch (e) {} }
+  }
+
+  async function waitHeaderMatch(name, timeoutMs) {
+    var end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      await sleep(200);
+      if (isOpenMatching(name) && hasComposer()) { await sleep(250); return true; }
+    }
+    return false;
+  }
+
+  async function tryOpenMatch(match, name) {
+    if (!match) return false;
+    clickEl(match.row, false);
+    if (await waitHeaderMatch(name, 2200)) return true;
+    if (match.titleEl) {
+      clickEl(match.titleEl, true);
+      if (await waitHeaderMatch(name, 1800)) return true;
+    }
+    return false;
   }
 
   async function openGroup() {
-    var target = norm(groupName);
-    if (!target) return { ok: false, message: 'Nama grup WA kosong.' };
-    var cur = norm(getOpenTitle());
-    if (cur && (cur === target || cur.indexOf(target) >= 0)) return { ok: true };
+    var cleanName = String(groupName || '').trim();
+    if (!norm(cleanName)) return { ok: false, message: 'Nama grup WA kosong.' };
+    if (isOpenMatching(cleanName) && hasComposer()) return { ok: true };
 
-    var row = findRow(groupName);
-    if (row) {
-      clickEl(row);
-      await sleep(750);
-      if (document.querySelector('#main footer')) return { ok: true };
+    var match = findRow(cleanName);
+    if (match) {
+      if (await tryOpenMatch(match, cleanName)) return { ok: true };
     }
 
-    var searchSels = ['#side [contenteditable="true"][data-tab="3"]', '[data-testid="chat-list-search"]', '#side div[contenteditable="true"][role="textbox"]', '#side div[contenteditable="true"]'];
-    var searchEl = null;
-    for (var s = 0; s < searchSels.length; s++) {
-      var c = document.querySelector(searchSels[s]);
-      if (c) { searchEl = c; break; }
+    var searchEl = await ensureSearchInput();
+    if (!searchEl) {
+      return { ok: false, message: 'Kolom pencarian WA Web tidak ditemukan & grup "' + cleanName + '" belum terbuka (chat aktif: "' + (getOpenTitle() || '-') + '"). Pengiriman dibatalkan.' };
     }
-    if (!searchEl) return { ok: false, message: 'Grup "' + groupName + '" tidak terlihat & kolom pencarian WA tidak ditemukan.' };
 
-    setEditable(searchEl, groupName);
-    var end = Date.now() + 2800;
+    setSearchValue(searchEl, cleanName);
+    var end = Date.now() + 3600;
+    match = null;
     while (Date.now() < end) {
       await sleep(250);
-      row = findRow(groupName);
-      if (row) break;
+      match = findRow(cleanName);
+      if (match) break;
     }
-    if (!row) {
-      setEditable(searchEl, '');
-      return { ok: false, message: 'Grup "' + groupName + '" tidak ditemukan di WA Web.' };
+    if (!match) {
+      clearSearchUi(searchEl);
+      return { ok: false, message: 'Grup "' + cleanName + '" tidak ditemukan saat dicari di WA Web. Pengiriman dibatalkan agar tidak salah kirim.' };
     }
 
-    clickEl(row);
-    var openEnd = Date.now() + 3000;
-    while (Date.now() < openEnd) {
-      await sleep(200);
-      var ot = norm(getOpenTitle());
-      if (document.querySelector('#main footer div[contenteditable="true"]') && (ot === target || ot.indexOf(target) >= 0 || Date.now() > openEnd - 800)) break;
+    var opened = await tryOpenMatch(match, cleanName);
+    if (!opened) {
+      try {
+        searchEl.focus();
+        searchEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        searchEl.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        opened = await waitHeaderMatch(cleanName, 2000);
+      } catch (e) { opened = false; }
     }
-    try {
-      var cancelBtn = document.querySelector('#side button[aria-label*="Cancel" i], #side button[aria-label*="Batal" i], #side span[data-icon="x-alt"]');
-      if (cancelBtn) clickEl(cancelBtn);
-    } catch (e) {}
-    await sleep(300);
-    return document.querySelector('#main') ? { ok: true } : { ok: false, message: 'Gagal membuka grup "' + groupName + '".' };
+
+    clearSearchUi(searchEl);
+    await sleep(250);
+
+    if (!opened || !isOpenMatching(cleanName)) {
+      return { ok: false, message: 'Gagal membuka grup "' + cleanName + '" (chat aktif masih "' + (getOpenTitle() || '-') + '"). Pengiriman dibatalkan agar tidak salah kirim.' };
+    }
+    return { ok: true };
   }
 
   function findSendBtn(outsideFooter) {
@@ -855,13 +979,21 @@ class WaWebHostManager(
     var sentFile = false;
     var errs = [];
     if (wantText) {
-      var tr = await sendText();
-      if (tr.ok) sentText = true; else errs.push(tr.message);
+      if (!isOpenMatching(groupName)) {
+        errs.push('Chat aktif berubah ke "' + (getOpenTitle() || '-') + '", pengiriman teks dibatalkan.');
+      } else {
+        var tr = await sendText();
+        if (tr.ok) sentText = true; else errs.push(tr.message);
+      }
     }
     if (wantFile) {
       if (sentText) await sleep(500);
-      var fr = await sendFile();
-      if (fr.ok) sentFile = true; else errs.push(fr.message);
+      if (!isOpenMatching(groupName)) {
+        errs.push('Chat aktif berubah ke "' + (getOpenTitle() || '-') + '", pengiriman file dibatalkan.');
+      } else {
+        var fr = await sendFile();
+        if (fr.ok) sentFile = true; else errs.push(fr.message);
+      }
     }
     var ok = (wantText ? sentText : true) && (wantFile ? sentFile : true) && (sentText || sentFile);
     var parts = [];

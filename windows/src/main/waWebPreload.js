@@ -220,21 +220,29 @@ const { ipcRenderer } = require('electron');
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  function clickElement(el) {
+  function clickElement(el, keepExactTarget = false) {
     if (!el) return false;
     try {
-      const target = el.closest('button, [role="button"], [role="listitem"], [role="row"]') || el;
+      const target = keepExactTarget
+        ? el
+        : (el.closest('[data-testid="cell-frame-container"], [role="gridcell"], button, [role="button"], [role="listitem"], [role="row"]') || el);
+      try {
+        if (typeof target.scrollIntoView === 'function') {
+          target.scrollIntoView({ block: 'center', inline: 'nearest' });
+        }
+      } catch {
+        // ignore
+      }
       const rect = target.getBoundingClientRect();
-      const opts = {
-        bubbles: true,
-        cancelable: true,
-        view: window,
-        clientX: rect.left + Math.max(1, rect.width / 2),
-        clientY: rect.top + Math.max(1, rect.height / 2)
-      };
-      target.dispatchEvent(new MouseEvent('mousedown', opts));
-      target.dispatchEvent(new MouseEvent('mouseup', opts));
-      target.click();
+      const cx = rect.left + Math.max(1, rect.width / 2);
+      const cy = rect.top + Math.max(1, rect.height / 2);
+      const common = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1 };
+      try { target.dispatchEvent(new PointerEvent('pointerdown', { ...common, pointerId: 1, pointerType: 'mouse', isPrimary: true })); } catch { /* ignore */ }
+      target.dispatchEvent(new MouseEvent('mousedown', common));
+      try { target.dispatchEvent(new PointerEvent('pointerup', { ...common, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true })); } catch { /* ignore */ }
+      target.dispatchEvent(new MouseEvent('mouseup', { ...common, buttons: 0 }));
+      target.dispatchEvent(new MouseEvent('click', { ...common, buttons: 0 }));
+      if (typeof target.click === 'function') target.click();
       return true;
     } catch {
       try {
@@ -250,11 +258,101 @@ const { ipcRenderer } = require('electron');
     return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   }
 
+  function isLikelySubtitleText(raw) {
+    const t = normalizeText(raw);
+    if (!t) return true;
+    if (
+      t.includes('click here for') ||
+      t.includes('klik di sini untuk') ||
+      t.includes('tap here for') ||
+      t.includes('ketuk di sini untuk') ||
+      t.includes('last seen') ||
+      t.includes('terakhir dilihat') ||
+      t === 'online' ||
+      t === 'typing...' ||
+      t === 'mengetik...' ||
+      t.includes('typing…') ||
+      t.includes('mengetik…') ||
+      t.includes('recording audio') ||
+      t.includes('merekam audio')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   function getOpenChatTitle() {
     const header = document.querySelector('#main header');
     if (!header) return '';
-    const titleEl = header.querySelector('span[title], [data-testid="conversation-info-header-chat-title"]');
-    return titleEl ? (titleEl.getAttribute('title') || titleEl.textContent || '').trim() : '';
+
+    const exactSelectors = [
+      '[data-testid="conversation-info-header-chat-title"]',
+      'div[role="button"] span[dir="auto"][title]',
+      'div[role="button"] span[dir="auto"]'
+    ];
+    for (const sel of exactSelectors) {
+      const nodes = header.querySelectorAll(sel);
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i];
+        const raw = (el.getAttribute('title') || el.textContent || '').trim();
+        if (raw && !isLikelySubtitleText(raw)) return raw;
+      }
+    }
+
+    const fallbackNodes = header.querySelectorAll('span[title], h1, h2');
+    for (let i = 0; i < fallbackNodes.length; i++) {
+      const el = fallbackNodes[i];
+      const raw = (el.getAttribute('title') || el.textContent || '').trim();
+      if (raw && !isLikelySubtitleText(raw)) return raw;
+    }
+    return '';
+  }
+
+  function isTitleMatch(actualTitle, targetGroupName, strictExact = false) {
+    const actual = normalizeText(actualTitle);
+    const target = normalizeText(targetGroupName);
+    if (!actual || !target) return false;
+    if (actual === target) return true;
+    if (strictExact) return false;
+    return target.length >= 2 && actual.includes(target);
+  }
+
+  function isOpenChatMatching(groupName) {
+    const curTitle = getOpenChatTitle();
+    return isTitleMatch(curTitle, groupName, false);
+  }
+
+  function extractRowTitleCandidate(row) {
+    if (!row) return null;
+    // Prefer dedicated chat-title container so message previews are never matched
+    const explicitTitle = row.querySelector(
+      '[data-testid="cell-frame-title"] span[title], [data-testid="cell-frame-title"] span[dir="auto"], [data-testid="cell-frame-title"]'
+    );
+    if (explicitTitle) {
+      const text = (explicitTitle.getAttribute('title') || explicitTitle.textContent || '').trim();
+      if (text) return { text, el: explicitTitle };
+    }
+
+    // Fallback: pick first span[title] inside the row that is NOT inside the secondary preview / meta
+    const titleSpans = row.querySelectorAll('span[title]');
+    for (let i = 0; i < titleSpans.length; i++) {
+      const sp = titleSpans[i];
+      if (
+        sp.closest('[data-testid="cell-frame-secondary"]') ||
+        sp.closest('[data-testid="last-msg-status"]') ||
+        sp.closest('[data-testid="msg-meta"]') ||
+        sp.closest('.matched-text')
+      ) {
+        continue;
+      }
+      const txt = (sp.getAttribute('title') || '').trim();
+      if (!txt) continue;
+      // Skip pure timestamp/counter labels
+      if (/^\d{1,2}[:.]\d{2}(\s?[ap]m)?$/i.test(txt)) continue;
+      if (/^\d+$/.test(txt)) continue;
+      return { text: txt, el: sp };
+    }
+    return null;
   }
 
   function findChatRowByName(groupName) {
@@ -262,22 +360,66 @@ const { ipcRenderer } = require('electron');
     if (!target) return null;
     const pane = document.querySelector('#pane-side');
     if (!pane) return null;
-    const titleNodes = pane.querySelectorAll('span[title]');
+
+    const rows = pane.querySelectorAll('[role="row"], [role="listitem"], [data-testid="cell-frame-container"]');
+    let exactMatch = null;
     let partialMatch = null;
-    for (let i = 0; i < titleNodes.length; i++) {
-      const node = titleNodes[i];
-      const title = normalizeText(node.getAttribute('title'));
-      if (!title) continue;
-      const row = node.closest('[role="listitem"], [role="row"], [data-testid="cell-frame-container"]') || node;
-      if (title === target) return row;
-      if (!partialMatch && title.includes(target)) partialMatch = row;
+    const seen = new Set();
+
+    for (let i = 0; i < rows.length; i++) {
+      const rawRow = rows[i];
+      const row = rawRow.closest('[data-testid="cell-frame-container"]') || rawRow;
+      if (seen.has(row)) continue;
+      seen.add(row);
+
+      const cand = extractRowTitleCandidate(row);
+      if (!cand) continue;
+      const titleNorm = normalizeText(cand.text);
+      if (!titleNorm) continue;
+
+      if (titleNorm === target) {
+        exactMatch = { row, titleEl: cand.el, title: cand.text };
+        break;
+      }
+      if (!partialMatch && target.length >= 2 && titleNorm.includes(target)) {
+        partialMatch = { row, titleEl: cand.el, title: cand.text };
+      }
     }
-    return partialMatch;
+    return exactMatch || partialMatch;
   }
 
-  function clearAndInsertText(el, text) {
-    if (!el) return;
+  function isTextInputElement(el) {
+    if (!el) return false;
+    const tag = String(el.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea';
+  }
+
+  function setSearchBoxValue(el, value) {
+    if (!el) return false;
     el.focus();
+    const val = String(value ?? '');
+    if (isTextInputElement(el)) {
+      try {
+        const proto = el.tagName.toLowerCase() === 'textarea'
+          ? window.HTMLTextAreaElement.prototype
+          : window.HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(el, val);
+        else el.value = val;
+      } catch {
+        el.value = val;
+      }
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      try {
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: val, inputType: val ? 'insertText' : 'deleteContentBackward' }));
+      } catch {
+        // ignore
+      }
+      return true;
+    }
+
+    // Contenteditable fallback
     try {
       const sel = window.getSelection();
       const range = document.createRange();
@@ -288,89 +430,188 @@ const { ipcRenderer } = require('electron');
     } catch {
       // ignore
     }
+    if (val) {
+      try {
+        document.execCommand('insertText', false, val);
+      } catch {
+        // ignore
+      }
+    }
     try {
-      document.execCommand('insertText', false, text);
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: val, inputType: val ? 'insertText' : 'deleteContentBackward' }));
     } catch {
       // ignore
     }
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+    return true;
   }
 
-  async function openGroupChat(groupName) {
-    const target = normalizeText(groupName);
-    if (!target) return { ok: false, message: 'Nama grup WA kosong.' };
-
-    // Already open?
-    const currentTitle = normalizeText(getOpenChatTitle());
-    if (currentTitle && (currentTitle === target || currentTitle.includes(target))) {
-      return { ok: true };
-    }
-
-    // Try visible chat list first
-    let row = findChatRowByName(groupName);
-    if (row) {
-      clickElement(row);
-      await sleep(750);
-      if (document.querySelector('#main footer')) return { ok: true };
-    }
-
-    // Use search input in sidebar
-    const searchSelectors = [
+  function findSearchInput() {
+    const selectors = [
+      '#side input[type="text"]',
+      '#side input[type="search"]',
+      '#side input[role="textbox"]',
+      'input[data-testid="chat-list-search"]',
+      'input[aria-label*="Search" i]',
+      'input[aria-label*="Cari" i]',
+      'input[placeholder*="Search" i]',
+      'input[placeholder*="Cari" i]',
       '#side [contenteditable="true"][data-tab="3"]',
       '[data-testid="chat-list-search"]',
       '#side div[contenteditable="true"][role="textbox"]',
       '#side div[contenteditable="true"]'
     ];
-    let searchEl = null;
-    for (const sel of searchSelectors) {
-      const candidate = document.querySelector(sel);
-      if (candidate) {
-        searchEl = candidate;
-        break;
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) return el;
       }
     }
-    if (!searchEl) {
-      return { ok: false, message: `Grup "${groupName}" tidak terlihat & kolom pencarian WA tidak ditemukan.` };
-    }
+    return null;
+  }
 
-    clearAndInsertText(searchEl, groupName);
+  async function ensureSearchInput() {
+    let searchEl = findSearchInput();
+    if (searchEl) return searchEl;
 
-    const deadline = Date.now() + 2800;
-    while (Date.now() < deadline) {
-      await sleep(250);
-      row = findChatRowByName(groupName);
-      if (row) break;
-    }
-
-    if (!row) {
-      clearAndInsertText(searchEl, '');
-      return { ok: false, message: `Grup "${groupName}" tidak ditemukan di daftar chat WA Web.` };
-    }
-
-    clickElement(row);
-
-    const openDeadline = Date.now() + 3000;
-    while (Date.now() < openDeadline) {
-      await sleep(200);
-      const t = normalizeText(getOpenChatTitle());
-      const hasComposer = Boolean(document.querySelector('#main footer div[contenteditable="true"]'));
-      if (hasComposer && (t === target || t.includes(target) || Date.now() > openDeadline - 800)) {
-        break;
+    const searchBtnSelectors = [
+      '#side button[aria-label*="Search" i]',
+      '#side button[aria-label*="Cari" i]',
+      'button[data-testid="chat-list-search"]',
+      '#side span[data-icon="search"]'
+    ];
+    for (const sel of searchBtnSelectors) {
+      const btn = document.querySelector(sel);
+      if (btn) {
+        clickElement(btn);
+        await sleep(300);
+        searchEl = findSearchInput();
+        if (searchEl) return searchEl;
       }
     }
+    return null;
+  }
 
-    // Clear search box quietly if still filled
+  function clearSearchUi(searchEl) {
     try {
-      const cancelSearch = document.querySelector('#side button[aria-label*="Cancel" i], #side button[aria-label*="Batal" i], #side span[data-icon="x-alt"]');
-      if (cancelSearch) clickElement(cancelSearch);
+      const cancelBtn = document.querySelector(
+        '#side button[aria-label*="Cancel" i], #side button[aria-label*="Batal" i], #side button[aria-label*="Clear" i], #side button[aria-label*="Hapus" i], #side span[data-icon="x-alt"], #side span[data-icon="search-back"], #side span[data-icon="back"]'
+      );
+      if (cancelBtn) {
+        clickElement(cancelBtn);
+        return;
+      }
     } catch {
       // ignore
     }
+    if (searchEl) {
+      try {
+        setSearchBoxValue(searchEl, '');
+      } catch {
+        // ignore
+      }
+    }
+  }
 
-    await sleep(300);
-    return document.querySelector('#main')
-      ? { ok: true }
-      : { ok: false, message: `Gagal membuka chat grup "${groupName}".` };
+  async function waitForChatHeaderMatch(groupName, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await sleep(200);
+      if (isOpenChatMatching(groupName) && findFooterComposer()) {
+        await sleep(250);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function tryOpenMatchedRow(match, groupName) {
+    if (!match) return false;
+    // Attempt 1: click row container / gridcell
+    clickElement(match.row, false);
+    if (await waitForChatHeaderMatch(groupName, 2200)) return true;
+
+    // Attempt 2: click the title element directly
+    if (match.titleEl) {
+      clickElement(match.titleEl, true);
+      if (await waitForChatHeaderMatch(groupName, 1800)) return true;
+    }
+
+    return false;
+  }
+
+  async function openGroupChat(groupName) {
+    const cleanName = String(groupName || '').trim();
+    if (!normalizeText(cleanName)) {
+      return { ok: false, message: 'Nama grup WA kosong.' };
+    }
+
+    // 1. Only skip switching if the open chat HEADER genuinely matches the target group
+    if (isOpenChatMatching(cleanName) && findFooterComposer()) {
+      return { ok: true };
+    }
+
+    // 2. Always prefer searching in the sidebar first if target is not currently visible or clicking visible fails
+    let match = findChatRowByName(cleanName);
+    if (match) {
+      const opened = await tryOpenMatchedRow(match, cleanName);
+      if (opened) return { ok: true };
+    }
+
+    // 3. Use WA Web search box (supports both <input> and contenteditable)
+    const searchEl = await ensureSearchInput();
+    if (!searchEl) {
+      const cur = getOpenChatTitle();
+      return {
+        ok: false,
+        message: `Kolom pencarian WA Web tidak ditemukan & grup "${cleanName}" belum terbuka (chat aktif: "${cur || '-'}"). Pengiriman dibatalkan.`
+      };
+    }
+
+    setSearchBoxValue(searchEl, cleanName);
+
+    const searchDeadline = Date.now() + 3600;
+    match = null;
+    while (Date.now() < searchDeadline) {
+      await sleep(250);
+      match = findChatRowByName(cleanName);
+      if (match) break;
+    }
+
+    if (!match) {
+      clearSearchUi(searchEl);
+      return {
+        ok: false,
+        message: `Grup "${cleanName}" tidak ditemukan saat dicari di WA Web. Pengiriman dibatalkan agar tidak salah kirim.`
+      };
+    }
+
+    let openedFromSearch = await tryOpenMatchedRow(match, cleanName);
+
+    // Fallback: press Enter inside search box if row click didn't switch chat
+    if (!openedFromSearch) {
+      try {
+        searchEl.focus();
+        searchEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        searchEl.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        openedFromSearch = await waitForChatHeaderMatch(cleanName, 2000);
+      } catch {
+        openedFromSearch = false;
+      }
+    }
+
+    clearSearchUi(searchEl);
+    await sleep(250);
+
+    if (!openedFromSearch || !isOpenChatMatching(cleanName)) {
+      const cur = getOpenChatTitle();
+      return {
+        ok: false,
+        message: `Gagal membuka grup "${cleanName}" (chat aktif masih "${cur || '-'}"). Pengiriman dibatalkan agar tidak salah kirim.`
+      };
+    }
+
+    return { ok: true };
   }
 
   function findFooterComposer() {
@@ -638,16 +879,26 @@ const { ipcRenderer } = require('electron');
       const errors = [];
 
       if (wantText) {
-        const tr = await sendTextMessage(payload?.textContent || '');
-        if (tr.ok) sentText = true;
-        else errors.push(tr.message);
+        if (!isOpenChatMatching(groupName)) {
+          const cur = getOpenChatTitle();
+          errors.push(`Chat aktif berubah ke "${cur || '-'}", pengiriman teks dibatalkan.`);
+        } else {
+          const tr = await sendTextMessage(payload?.textContent || '');
+          if (tr.ok) sentText = true;
+          else errors.push(tr.message);
+        }
       }
 
       if (wantFile) {
         if (sentText) await sleep(500);
-        const fr = await sendFileMessage(payload?.fileName || 'laporan_status_data.txt', payload?.fileBase64 || '');
-        if (fr.ok) sentFile = true;
-        else errors.push(fr.message);
+        if (!isOpenChatMatching(groupName)) {
+          const cur = getOpenChatTitle();
+          errors.push(`Chat aktif berubah ke "${cur || '-'}", pengiriman file dibatalkan.`);
+        } else {
+          const fr = await sendFileMessage(payload?.fileName || 'laporan_status_data.txt', payload?.fileBase64 || '');
+          if (fr.ok) sentFile = true;
+          else errors.push(fr.message);
+        }
       }
 
       const ok = (wantText ? sentText : true) && (wantFile ? sentFile : true) && (sentText || sentFile);
