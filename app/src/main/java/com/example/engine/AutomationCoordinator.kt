@@ -470,6 +470,7 @@ class AutomationCoordinator(
         stopCloudStatusPoller()
         githubStatusJob = scope.launch(Dispatchers.IO) {
             var tick = 0
+            var loggedStandby = false
             while (githubSessionId == sessionId && !_isBurstRunning.value && !stoppedByUser.get()) {
                 delay(2500L)
                 if (githubSessionId != sessionId || _isBurstRunning.value || stoppedByUser.get()) break
@@ -506,6 +507,13 @@ class AutomationCoordinator(
                             val wCount = data.optInt("prewarmedPhotos", 0)
                             val modeTag = if (viaRelay) " • REAL-TIME" else ""
                             _githubStatusDetail.value = "Siap di GitHub$modeTag ($pCount profile, $wCount foto pre-warmed)"
+                            if (!loggedStandby) {
+                                loggedStandby = true
+                                appendLog(
+                                    "OK",
+                                    "[BETA ${if (viaRelay) "Relay" else "GitHub"}] Runner SIAP$modeTag ($pCount profile, $wCount foto pre-warmed). Menunggu link untuk tembak instan!"
+                                )
+                            }
                         }
                         "ERROR" -> {
                             _githubRunnerState.value = GithubRunnerState.ERROR
@@ -539,15 +547,15 @@ class AutomationCoordinator(
                 return
             }
             githubRunId = dispatched.runId
-            _githubRunnerState.value = GithubRunnerState.STANDBY
+            _githubRunnerState.value = GithubRunnerState.DISPATCHING
             _githubStatusDetail.value = if (dispatched.runId.isNotBlank()) {
-                "Runner aktif (#${dispatched.runId.takeLast(6)}) • menunggu pre-warm (max ${dispatched.maxMinutes}m)"
+                "Runner booting (#${dispatched.runId.takeLast(6)}) • menunggu pre-warm & koneksi (max ${dispatched.maxMinutes}m)"
             } else {
-                "Runner dipicu • menunggu pre-warm (max ${dispatched.maxMinutes}m)"
+                "Runner booting • menunggu pre-warm & koneksi (max ${dispatched.maxMinutes}m)"
             }
             appendLog(
                 "OK",
-                "[BETA GitHub] Cloud runner dipicu${if (dispatched.runId.isNotBlank()) " (Run ID: ${dispatched.runId})" else ""}. Menunggu link dari WA..."
+                "[BETA GitHub] Cloud runner dipicu${if (dispatched.runId.isNotBlank()) " (Run ID: ${dispatched.runId})" else ""}. Menunggu status SIAP dari server..."
             )
             startCloudStatusPoller(sessionId)
         } catch (ce: CancellationException) {

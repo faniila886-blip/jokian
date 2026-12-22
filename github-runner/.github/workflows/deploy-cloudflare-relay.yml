@@ -1,0 +1,61 @@
+name: Deploy Cloudflare Relay
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy Real-Time Relay ke Cloudflare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Cek Secret Wajib
+        shell: bash
+        env:
+          HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          HAS_RELAY_SECRET: ${{ secrets.RELAY_SECRET != '' }}
+        run: |
+          MISSING=0
+          if [ "$HAS_CF_TOKEN" != "true" ]; then
+            echo "::error::Secret CLOUDFLARE_API_TOKEN belum diisi di Settings -> Secrets and variables -> Actions."
+            MISSING=1
+          fi
+          if [ "$HAS_CF_ACCOUNT" != "true" ]; then
+            echo "::error::Secret CLOUDFLARE_ACCOUNT_ID belum diisi di Settings -> Secrets and variables -> Actions."
+            MISSING=1
+          fi
+          if [ "$HAS_RELAY_SECRET" != "true" ]; then
+            echo "::error::Secret RELAY_SECRET belum diisi di Settings -> Secrets and variables -> Actions."
+            MISSING=1
+          fi
+          if [ "$MISSING" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Semua secret lengkap. Melanjutkan deploy Cloudflare Worker..."
+
+      - name: Deploy Worker & Pasang RELAY_SECRET
+        id: deploy_worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: cloudflare-relay
+          command: deploy
+          secrets: |
+            RELAY_SECRET
+        env:
+          RELAY_SECRET: ${{ secrets.RELAY_SECRET }}
+
+      - name: Ringkasan Hasil Deploy
+        shell: bash
+        run: |
+          {
+            echo "### Cloudflare Relay Berhasil Di-deploy!"
+            echo ""
+            echo "1. Buka log step **Deploy Worker & Pasang RELAY_SECRET** di atas dan salin URL worker (format: \`https://gform-beta-relay.<subdomain>.workers.dev\`)."
+            echo "2. Di repo runner private Anda (\`gform-beta-runner\`), pastikan secret \`RELAY_SECRET\` sudah diisi dengan nilai yang **sama persis**."
+            echo "3. Di aplikasi **GForm Joki** (kartu BETA GitHub), isi **Relay URL** dan **Relay Secret**, lalu klik **Simpan** dan **Tes Koneksi**."
+          } >> "$GITHUB_STEP_SUMMARY"

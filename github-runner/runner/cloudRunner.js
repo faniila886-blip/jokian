@@ -647,7 +647,22 @@ function hasSuccessConfirmationElement($) {
 
 function verifyApiResponseDom(rawHtml, status, finalUrl) {
   try {
-    const $ = cheerio.load(rawHtml || '');
+    const htmlStr = String(rawHtml || '');
+    // Fast-path: avoid expensive cheerio.load() across 30 concurrent spam bursts for unambiguous 200 OK confirmation
+    if (
+      status === 200 &&
+      SUCCESS_REGEX.test(htmlStr) &&
+      !/<form[^>]+(?:id=["']mG61Hd["']|action=[^>]*formResponse)/i.test(htmlStr) &&
+      !/captcha|recaptcha|data-sitekey/i.test(htmlStr) &&
+      !/accounts\.google\.com/i.test(String(finalUrl || ''))
+    ) {
+      const m = htmlStr.match(/class=["'][^"']*(?:vHW8K|freebirdFormviewerViewResponseConfirmationMessage)[^"']*["'][^>]*>([^<]+)</i);
+      const matched = m && m[1] ? m[1].replace(/\s+/g, ' ').trim() : 'Respons Anda telah dicatat';
+      if (SUCCESS_REGEX.test(matched)) {
+        return { kind: 'success', detail: '', matchedText: matched, staleDraft: false };
+      }
+    }
+    const $ = cheerio.load(htmlStr);
     const hasForm = $('form#mG61Hd, form[action*=formResponse]').length > 0;
     const alertsArr = [];
     $('[role="alert"], .SL4Sz, .aGJE1b, .M6tHv').each((_, el) => {
@@ -1180,9 +1195,70 @@ async function shootSpamBurstPhase({
   return terminal || { handled: false, outcome: 'failed', detail: lastFailDetail };
 }
 
+async function resolveShortFormUrl(initialUrl) {
+  try {
+    const parsed = new URL(String(initialUrl || '').trim());
+    if (parsed.hostname.toLowerCase() !== 'forms.gle') {
+      return initialUrl;
+    }
+  } catch {
+    return initialUrl;
+  }
+
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop < 5; hop++) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 5000);
+    try {
+      const res = await fetch(currentUrl, {
+        method: 'GET',
+        headers: { 'User-Agent': DEFAULT_DESKTOP_UA },
+        redirect: 'manual',
+        signal: ac.signal
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (loc) {
+          currentUrl = new URL(loc, currentUrl).toString();
+          if (currentUrl.includes('docs.google.com/forms/')) {
+            return currentUrl;
+          }
+          continue;
+        }
+      }
+      break;
+    } catch {
+      break;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return currentUrl || initialUrl;
+}
+
+async function prewarmGoogleConnections() {
+  const targets = [
+    'https://forms.gle/robots.txt',
+    'https://docs.google.com/robots.txt',
+    'https://clients6.google.com/robots.txt'
+  ];
+  await Promise.allSettled(targets.map(async (u) => {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 4000);
+    try {
+      await fetch(u, { method: 'HEAD', signal: ac.signal });
+    } catch {
+      // best-effort TLS warm-up only
+    } finally {
+      clearTimeout(timer);
+    }
+  }));
+}
+
 async function executeAssignment(formUrl, assignment, settings, reports, logs) {
   const { profile, row, totalRows } = assignment;
   const overallStart = Date.now();
+  const relTag = () => `[+${Date.now() - overallStart}ms]`;
   const cookies = extractCookiesFromProfile(profile);
   if (!cookies.hasAuthCookies) {
     return {
@@ -1193,9 +1269,29 @@ async function executeAssignment(formUrl, assignment, settings, reports, logs) {
   const cookieHeader = cookies.fullCookieHeader;
 
   try {
-    const parsed = await fetchAndParseFormHeadless({
+    const hasPhoto = Boolean(row.fotoKendaraan && row.fotoKendaraan.trim());
+
+    // Start GET form and Drive photo upload in parallel to save ~1.2-2s per profile
+    const parsePromise = fetchAndParseFormHeadless({
       initialUrl: formUrl, profile, cookieHeader, row, totalRows, maxAttempts: 5, reports, logs
     });
+    const photoUploadPromise = hasPhoto
+      ? (async () => {
+        const upStart = Date.now();
+        const photoData = await getOrDownloadPhoto(row.fotoKendaraan, cookieHeader, settings.compressPhotoEnabled !== false);
+        if (!photoData) throw new Error('Gagal download foto kendaraan dari cloud (pastikan berupa link Drive/URL, bukan path lokal).');
+        const safeName = `${FAKE_NAME_BASE}_${Date.now()}_${randomInt(1000, 9999)}_1.jpg`;
+        const up = await uploadSinglePhotoViaApi({
+          photo: photoData, safeName, targetFormUrl: formUrl, profile, cookieHeader, row, totalRows, maxAttempts: 3, reports
+        });
+        return { up, sizeKb: (photoData.bytes.length / 1024).toFixed(2), durMs: Date.now() - upStart };
+      })()
+      : null;
+
+    // Prevent unhandled rejection if parse finishes early with closed/already_success
+    if (photoUploadPromise) photoUploadPromise.catch(() => {});
+
+    const parsed = await parsePromise;
     if (parsed.state === 'closed') {
       return {
         profileId: profile.id, profileName: profile.name, rowId: row.id, rowIndex: row.rowIndex,
@@ -1209,18 +1305,13 @@ async function executeAssignment(formUrl, assignment, settings, reports, logs) {
       };
     }
 
-    const { headlessCtx, fillState, finalUrl: resolvedFormUrl, photoEntryId } = parsed;
+    const { headlessCtx, fillState, photoEntryId } = parsed;
     let uploadedItems = [];
-    if (row.fotoKendaraan && row.fotoKendaraan.trim()) {
+    if (hasPhoto) {
       if (!photoEntryId) throw new Error('Entry ID foto tidak ditemukan di form.');
-      const photoData = await getOrDownloadPhoto(row.fotoKendaraan, cookieHeader, settings.compressPhotoEnabled !== false);
-      if (!photoData) throw new Error('Gagal download foto kendaraan dari cloud (pastikan berupa link Drive/URL, bukan path lokal).');
-      const safeName = `${FAKE_NAME_BASE}_${Date.now()}_${randomInt(1000, 9999)}_1.jpg`;
-      const up = await uploadSinglePhotoViaApi({
-        photo: photoData, safeName, targetFormUrl: resolvedFormUrl, profile, cookieHeader, row, totalRows, maxAttempts: 3, reports
-      });
+      const { up, sizeKb, durMs } = await photoUploadPromise;
       uploadedItems = [up];
-      logs.push({ level: 'OK', message: `[Cloud • ${profile.name}] Foto terupload API (${(photoData.bytes.length / 1024).toFixed(2)} KB)` });
+      logs.push({ level: 'OK', message: `${relTag()} [Cloud • ${profile.name}] Foto terupload API (${sizeKb} KB, ${durMs}ms)` });
     }
 
     let result;
@@ -1280,14 +1371,26 @@ function buildCompactResult(baseObj, reports, logs) {
   return payload;
 }
 
+function normalizeRelayOrigin(baseUrl) {
+  const raw = String(baseUrl || '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    return u.origin;
+  } catch {
+    return raw.replace(/\/+$/, '');
+  }
+}
+
 function buildRelayWsUrl(baseUrl, sessionId) {
-  const clean = String(baseUrl || '').trim().replace(/\/+$/, '');
-  const wsBase = clean.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  const origin = normalizeRelayOrigin(baseUrl);
+  const wsBase = origin.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
   return `${wsBase}/ws?sessionId=${encodeURIComponent(sessionId)}&role=runner`;
 }
 
 async function postRelayJson(baseUrl, pathName, payload) {
-  const url = `${String(baseUrl).replace(/\/+$/, '')}${pathName}?sessionId=${encodeURIComponent(SESSION_ID)}`;
+  const origin = normalizeRelayOrigin(baseUrl);
+  const url = `${origin}${pathName}?sessionId=${encodeURIComponent(SESSION_ID)}`;
   const res = await fetch(url, {
     method: 'POST',
     headers: {
@@ -1302,11 +1405,17 @@ async function postRelayJson(baseUrl, pathName, payload) {
 async function runWithRelay({ relayUrl, assignments, settings, prewarmPromise }) {
   return new Promise((resolve) => {
     const deadline = Date.now() + MAX_MINUTES * 60 * 1000;
+    const relayOrigin = normalizeRelayOrigin(relayUrl);
+    let relayHost = relayOrigin;
+    try { relayHost = new URL(relayOrigin).host; } catch { /* ignore */ }
     let settled = false;
     let activeWs = null;
     let pingTimer = null;
     let reconnectTimer = null;
     let timeoutTimer = null;
+    let wsFailures = 0;
+    let longPollStarted = false;
+    let lastUnexpectedLog = '';
 
     const cleanupTimers = () => {
       if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
@@ -1333,67 +1442,147 @@ async function runWithRelay({ relayUrl, assignments, settings, prewarmPromise })
       return false;
     };
 
+    const publishStandby = () => {
+      prewarmPromise.then((prewarmedPhotos) => {
+        if (settled) return;
+        const st = {
+          type: 'STATUS',
+          sessionId: SESSION_ID,
+          state: 'STANDBY',
+          runId: RUN_ID,
+          profileCount: assignments.length,
+          prewarmedPhotos,
+          maxMinutes: MAX_MINUTES,
+          relayActive: true,
+          updatedAt: Date.now()
+        };
+        if (!sendWsJson(st)) {
+          postRelayJson(relayOrigin, '/status', st).catch(() => {});
+        }
+        safeLog('OK', `STANDBY REAL-TIME aktif (${assignments.length} profile, ${prewarmedPhotos} foto pre-warmed).`);
+      }).catch(() => {});
+    };
+
+    const handleCommand = (msg) => {
+      if (!msg || msg.sessionId !== SESSION_ID) return;
+      if (msg.action === 'STOP') {
+        finish({ cmd: { action: 'STOP' }, timedOut: false, sendWsJson });
+      } else if (msg.action === 'FIRE' && msg.url && String(msg.url).trim()) {
+        finish({ cmd: msg, timedOut: false, sendWsJson });
+      }
+    };
+
+    const startLongPollFallback = async () => {
+      if (longPollStarted || settled) return;
+      longPollStarted = true;
+      safeLog('INFO', `Mengaktifkan fallback HTTP long-poll ke ${relayHost}/command ...`);
+      publishStandby();
+      while (!settled && Date.now() < deadline) {
+        try {
+          const url = `${relayOrigin}/command?sessionId=${encodeURIComponent(SESSION_ID)}&waitMs=20000`;
+          const res = await fetch(url, {
+            headers: { Authorization: `Bearer ${RELAY_SECRET}` }
+          });
+          if (res.status === 404) {
+            safeLog('WARN', 'Endpoint /command belum ada di Worker. Update cloudflare-relay/worker.js lalu jalankan ulang Deploy Cloudflare Relay.');
+            return;
+          }
+          if (!res.ok) {
+            const errText = (await res.text().catch(() => '')).slice(0, 180);
+            safeLog('WARN', `HTTP long-poll relay gagal (HTTP ${res.status}): ${errText}`);
+            await sleep(2500);
+            continue;
+          }
+          const json = await res.json().catch(() => null);
+          if (json && json.ready && json.data) {
+            handleCommand(json.data);
+            return;
+          }
+        } catch (err) {
+          if (settled) return;
+          safeLog('WARN', `HTTP long-poll relay error sementara: ${err?.message || 'error'}`);
+          await sleep(2000);
+        }
+      }
+      if (!settled && Date.now() >= deadline) {
+        finish({ cmd: null, timedOut: true, sendWsJson });
+      }
+    };
+
     const connect = () => {
+      reconnectTimer = null;
       if (settled) return;
       if (Date.now() >= deadline) {
         finish({ cmd: null, timedOut: true, sendWsJson });
         return;
       }
-      const wsUrl = buildRelayWsUrl(relayUrl, SESSION_ID);
+      const wsUrl = buildRelayWsUrl(relayOrigin, SESSION_ID);
       const ws = new WebSocketClient(wsUrl, {
-        headers: { Authorization: `Bearer ${RELAY_SECRET}` }
+        headers: { Authorization: `Bearer ${RELAY_SECRET}` },
+        perMessageDeflate: false
       });
       activeWs = ws;
 
       ws.on('open', () => {
-        safeLog('OK', 'Terhubung ke Real-Time Relay (WebSocket aktif, jeda instan).');
+        wsFailures = 0;
+        lastUnexpectedLog = '';
+        safeLog('OK', `Terhubung ke Real-Time Relay (${relayHost}, WebSocket aktif, jeda instan).`);
         if (pingTimer) clearInterval(pingTimer);
         pingTimer = setInterval(() => {
           sendWsJson({ type: 'PING', ts: Date.now() });
         }, 20000);
-        prewarmPromise.then((prewarmedPhotos) => {
-          if (settled) return;
-          const st = {
-            type: 'STATUS',
-            sessionId: SESSION_ID,
-            state: 'STANDBY',
-            runId: RUN_ID,
-            profileCount: assignments.length,
-            prewarmedPhotos,
-            maxMinutes: MAX_MINUTES,
-            relayActive: true,
-            updatedAt: Date.now()
-          };
-          if (!sendWsJson(st)) {
-            postRelayJson(relayUrl, '/status', st).catch(() => {});
-          }
-          safeLog('OK', `STANDBY REAL-TIME aktif (${assignments.length} profile, ${prewarmedPhotos} foto pre-warmed).`);
-        }).catch(() => {});
+        publishStandby();
       });
 
       ws.on('message', (raw) => {
         try {
           const msg = JSON.parse(String(raw || ''));
           if (!msg || msg.type !== 'COMMAND') return;
-          if (msg.sessionId !== SESSION_ID) return;
-          if (msg.action === 'STOP') {
-            finish({ cmd: { action: 'STOP' }, timedOut: false, sendWsJson });
-          } else if (msg.action === 'FIRE' && msg.url && String(msg.url).trim()) {
-            finish({ cmd: msg, timedOut: false, sendWsJson });
-          }
+          handleCommand(msg);
         } catch {
           // ignore malformed message
         }
       });
 
+      ws.on('unexpected-response', (_req, res) => {
+        wsFailures++;
+        const chunks = [];
+        res.on('data', (c) => {
+          if (chunks.length < 4) chunks.push(c);
+        });
+        res.on('end', () => {
+          const bodySnippet = Buffer.concat(chunks).toString('utf8').replace(/\s+/g, ' ').trim().slice(0, 220);
+          const logLine = `WebSocket relay ditolak (HTTP ${res.statusCode} dari ${relayHost})${bodySnippet ? `: ${bodySnippet}` : ''}`;
+          if (logLine !== lastUnexpectedLog || wsFailures === 1 || wsFailures % 5 === 0) {
+            lastUnexpectedLog = logLine;
+            safeLog('WARN', logLine);
+          }
+          if (wsFailures >= 2 && !longPollStarted) {
+            startLongPollFallback().catch(() => {});
+          }
+          if (!settled) {
+            if (reconnectTimer) clearTimeout(reconnectTimer);
+            const backoffMs = Math.min(15000, 1200 * Math.pow(2, Math.min(wsFailures - 1, 4)));
+            reconnectTimer = setTimeout(connect, backoffMs);
+          }
+        });
+      });
+
       ws.on('error', (err) => {
-        safeLog('WARN', `WebSocket relay error sementara: ${err?.message || 'error'}`);
+        if (wsFailures === 0) {
+          safeLog('WARN', `WebSocket relay error sementara (${relayHost}): ${err?.message || 'error'}`);
+        }
       });
 
       ws.on('close', () => {
         if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
-        if (!settled) {
-          reconnectTimer = setTimeout(connect, 800);
+        if (!settled && !reconnectTimer) {
+          wsFailures++;
+          if (wsFailures >= 2 && !longPollStarted) {
+            startLongPollFallback().catch(() => {});
+          }
+          const backoffMs = Math.min(15000, 1200 * Math.pow(2, Math.min(wsFailures - 1, 4)));
+          reconnectTimer = setTimeout(connect, backoffMs);
         }
       });
     };
@@ -1453,6 +1642,7 @@ async function main() {
         // ignore pre-warm errors; execution will retry
       }
     }));
+    await prewarmGoogleConnections();
     return prewarmedPhotos;
   })();
 
@@ -1543,8 +1733,12 @@ async function main() {
   const tStart = Date.now();
   const reports = [];
   const logs = [];
+  const effectiveFormUrl = await resolveShortFormUrl(formUrl);
+  if (effectiveFormUrl !== formUrl) {
+    logs.push({ level: 'INFO', message: `[+${Date.now() - tStart}ms] [Cloud] Shortlink di-resolve 1x untuk ${assignments.length} profile` });
+  }
   const results = await Promise.all(
-    assignments.map((a) => executeAssignment(formUrl, a, settings, reports, logs))
+    assignments.map((a) => executeAssignment(effectiveFormUrl, a, settings, reports, logs))
   );
   const okCount = results.filter((r) => r.outcome === 'success').length;
   const totalDurationMs = Date.now() - tStart;

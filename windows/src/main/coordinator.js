@@ -385,6 +385,7 @@ class AutomationCoordinator {
   startCloudStatusPoller(sessionId) {
     this.stopCloudStatusPoller();
     let tick = 0;
+    let loggedStandby = false;
     this.githubStatusTimer = setInterval(async () => {
       if (this.githubSessionId !== sessionId || this.isBurstRunning || this.stoppedByUser) {
         this.stopCloudStatusPoller();
@@ -417,7 +418,17 @@ class AutomationCoordinator {
         if (statusData.runId) this.githubRunId = String(statusData.runId);
         if (statusData.state === 'STANDBY') {
           this.githubRunnerState = 'STANDBY';
-          this.githubStatusDetail = `Siap di GitHub${viaRelay ? ' • REAL-TIME' : ''} (${statusData.profileCount || 0} profile, ${statusData.prewarmedPhotos || 0} foto pre-warmed)`;
+          const pCount = statusData.profileCount || 0;
+          const wCount = statusData.prewarmedPhotos || 0;
+          const modeTag = viaRelay ? ' • REAL-TIME' : '';
+          this.githubStatusDetail = `Siap di GitHub${modeTag} (${pCount} profile, ${wCount} foto pre-warmed)`;
+          if (!loggedStandby) {
+            loggedStandby = true;
+            this.appendLog(
+              'OK',
+              `[BETA ${viaRelay ? 'Relay' : 'GitHub'}] Runner SIAP${modeTag} (${pCount} profile, ${wCount} foto pre-warmed). Menunggu link untuk tembak instan!`
+            );
+          }
           this.scheduleBroadcast(true);
         } else if (statusData.state === 'ERROR') {
           this.githubRunnerState = 'ERROR';
@@ -451,11 +462,11 @@ class AutomationCoordinator {
         return false;
       }
       this.githubRunId = runId || '';
-      this.githubRunnerState = 'STANDBY';
+      this.githubRunnerState = 'DISPATCHING';
       this.githubStatusDetail = runId
-        ? `Runner aktif (#${runId.slice(-6)}) • menunggu pre-warm (max ${maxMinutes}m)`
-        : `Runner dipicu • menunggu pre-warm (max ${maxMinutes}m)`;
-      this.appendLog('OK', `[BETA GitHub] Cloud runner dipicu${runId ? ` (Run ID: ${runId})` : ''}. Menunggu link dari WA...`);
+        ? `Runner booting (#${runId.slice(-6)}) • menunggu pre-warm & koneksi (max ${maxMinutes}m)`
+        : `Runner booting • menunggu pre-warm & koneksi (max ${maxMinutes}m)`;
+      this.appendLog('OK', `[BETA GitHub] Cloud runner dipicu${runId ? ` (Run ID: ${runId})` : ''}. Menunggu status SIAP dari server...`);
       this.startCloudStatusPoller(sessionId);
       this.scheduleBroadcast(true);
       return true;

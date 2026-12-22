@@ -33,6 +33,7 @@ export class RelayRoom extends DurableObject {
     super(ctx, env);
     this.resultWaiters = new Set();
     this.statusWaiters = new Set();
+    this.commandWaiters = new Set();
     this.latestCommand = null;
     this.latestStatus = null;
     this.latestResult = null;
@@ -64,6 +65,13 @@ export class RelayRoom extends DurableObject {
     this.statusWaiters.clear();
   }
 
+  notifyCommandWaiters(cmdObj) {
+    for (const resolve of Array.from(this.commandWaiters)) {
+      try { resolve(cmdObj); } catch { /* ignore */ }
+    }
+    this.commandWaiters.clear();
+  }
+
   pushToRunners(payloadObj) {
     const sockets = this.ctx.getWebSockets("runner");
     const serialized = JSON.stringify(payloadObj);
@@ -84,7 +92,7 @@ export class RelayRoom extends DurableObject {
     await this.ensureLoaded();
 
     // Runner WebSocket connection
-    if (url.pathname === "/ws" && request.headers.get("Upgrade") === "websocket") {
+    if (url.pathname === "/ws" && (request.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server, ["runner"]);
@@ -118,7 +126,45 @@ export class RelayRoom extends DurableObject {
       this.latestCommand = cmd;
       await this.ctx.storage.put("latestCommand", cmd);
       const delivered = this.pushToRunners({ type: "COMMAND", ...cmd });
+      this.notifyCommandWaiters(cmd);
       return jsonResponse({ ok: true, delivered, action: cmd.action });
+    }
+
+    // Runner long-poll command fallback (instant wake-up on FIRE/STOP if WS is blocked)
+    if (url.pathname === "/command" && request.method === "GET") {
+      const sessionId = url.searchParams.get("sessionId") || "";
+      if (
+        this.latestCommand &&
+        (this.latestCommand.action === "FIRE" || this.latestCommand.action === "STOP") &&
+        (!sessionId || this.latestCommand.sessionId === sessionId)
+      ) {
+        return jsonResponse({ ok: true, ready: true, data: this.latestCommand });
+      }
+      const rawWait = Number(url.searchParams.get("waitMs") || 0);
+      const waitMs = Number.isFinite(rawWait) ? Math.min(25000, Math.max(0, rawWait)) : 0;
+      if (waitMs <= 0) {
+        return jsonResponse({ ok: true, ready: false });
+      }
+      const data = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          this.commandWaiters.delete(onCmd);
+          resolve(null);
+        }, waitMs);
+        const onCmd = (cmdObj) => {
+          if (
+            cmdObj &&
+            (cmdObj.action === "FIRE" || cmdObj.action === "STOP") &&
+            (!sessionId || cmdObj.sessionId === sessionId)
+          ) {
+            clearTimeout(timer);
+            this.commandWaiters.delete(onCmd);
+            resolve(cmdObj);
+          }
+        };
+        this.commandWaiters.add(onCmd);
+      });
+      if (data) return jsonResponse({ ok: true, ready: true, data });
+      return jsonResponse({ ok: true, ready: false });
     }
 
     // Runner pushes status update via HTTP (fallback)
@@ -197,6 +243,7 @@ export class RelayRoom extends DurableObject {
       this.latestStatus = null;
       this.latestResult = null;
       this.notifyResultWaiters(null);
+      this.notifyCommandWaiters(null);
       await this.ctx.storage.deleteAll();
       for (const ws of this.ctx.getWebSockets("runner")) {
         try { ws.close(1000, "session cleared"); } catch { /* ignore */ }
@@ -255,13 +302,13 @@ export default {
       return jsonResponse({ ok: true, service: "gform-beta-relay", ts: Date.now() });
     }
 
-    let sessionId = url.searchParams.get("sessionId") || "";
+    let sessionId = String(url.searchParams.get("sessionId") || "").trim();
     if (!sessionId && request.method === "POST") {
       const cloned = await request.clone().json().catch(() => null);
-      sessionId = String(cloned?.sessionId || "");
+      sessionId = String(cloned?.sessionId || "").trim();
     }
-    if (!sessionId || !/^[a-zA-Z0-9_-]{4,80}$/.test(sessionId)) {
-      return jsonResponse({ ok: false, error: "Parameter sessionId wajib dan valid." }, 400);
+    if (!sessionId || !/^[a-zA-Z0-9._-]{4,80}$/.test(sessionId)) {
+      return jsonResponse({ ok: false, error: `Parameter sessionId tidak valid (len=${sessionId.length}).` }, 400);
     }
 
     const stub = env.RELAY_ROOM.get(env.RELAY_ROOM.idFromName(sessionId));
