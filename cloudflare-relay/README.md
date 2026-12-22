@@ -5,27 +5,52 @@ Data cookie Google & CSV **tidak pernah** dikirim lewat relay — tetap tersimpa
 
 Menggunakan **SQLite-backed Durable Objects** yang tersedia gratis di **Cloudflare Workers Free Plan** (100.000 request/hari).
 
-## Cara Deploy (Sekali Saja, ~2 Menit)
+---
 
-1. Pastikan sudah punya akun gratis di [Cloudflare](https://dash.cloudflare.com/).
-2. Masuk ke folder `cloudflare-relay/` lalu jalankan:
+## Cara 1 (Paling Mudah — 1 Klik via GitHub Actions, Tanpa Ketik Perintah)
+
+Cocok langsung dari HP/tablet tanpa install apa pun atau buka Codespaces:
+
+1. Di [Dashboard Cloudflare](https://dash.cloudflare.com/):
+   - Salin **Account ID** (terlihat di sidebar kanan halaman **Workers & Pages** atau URL dashboard).
+   - Buka **My Profile → API Tokens → Create Token**, pilih template **Edit Cloudflare Workers**, lalu klik **Create Token** dan salin token-nya.
+2. Di repo GitHub ini (**Settings → Secrets and variables → Actions → New repository secret**), tambahkan 3 secret:
+   - `CLOUDFLARE_API_TOKEN` → token Cloudflare tadi
+   - `CLOUDFLARE_ACCOUNT_ID` → Account ID Cloudflare tadi
+   - `RELAY_SECRET` → sandi bebas yang kuat (misal 24+ karakter acak)
+3. Buka tab **Actions** → pilih **Deploy Cloudflare Relay** → klik **Run workflow**.
+4. Setelah selesai (centang hijau), buka log step **Deploy Worker & Pasang RELAY_SECRET** dan salin URL Worker (contoh: `https://gform-beta-relay.<subdomain>.workers.dev`).
+5. Lanjutkan ke bagian **Hubungkan ke Repo Runner & Aplikasi** di bawah.
+
+---
+
+## Cara 2 (Opsional — via Codespaces / Terminal)
+
+Jika lebih suka lewat terminal atau GitHub Codespaces:
+
+1. Masuk ke folder `cloudflare-relay/` lalu jalankan:
    ```bash
    npx wrangler login
    npx wrangler deploy
    ```
-3. Catat URL Worker yang muncul (contoh: `https://gform-beta-relay.nama-anda.workers.dev`).
-4. Buat **RELAY_SECRET** bebas yang kuat (misal 24+ karakter acak), lalu simpan ke Cloudflare Worker:
+2. Catat URL Worker yang muncul (contoh: `https://gform-beta-relay.nama-anda.workers.dev`).
+3. Simpan **RELAY_SECRET** ke Cloudflare Worker:
    ```bash
    npx wrangler secret put RELAY_SECRET
    ```
-   (Tempel secret Anda saat diminta.)
-5. Di repository GitHub **Private** runner Anda (`gform-beta-runner`):
+   (Tempel secret bebas yang kuat saat diminta.)
+
+---
+
+## Hubungkan ke Repo Runner & Aplikasi
+
+1. Di repository GitHub **Private** runner Anda (`gform-beta-runner`):
    - Buka **Settings → Secrets and variables → Actions → New repository secret**
    - Nama: `RELAY_SECRET`
-   - Value: secret **yang sama persis** dengan langkah 4.
+   - Value: secret **yang sama persis** dengan langkah sebelumnya.
    - Update juga file `.github/workflows/gform-beta-runner.yml` dan `runner/cloudRunner.js` dari folder `github-runner/`.
-6. Di aplikasi **GForm Joki** (Android / Desktop → kartu **GitHub Actions Runner BETA**):
-   - Isi **Relay URL**: `https://gform-beta-relay.nama-anda.workers.dev`
+2. Di aplikasi **GForm Joki** (Android / Desktop → kartu **GitHub Actions Runner BETA**):
+   - Isi **Relay URL**: `https://gform-beta-relay.<subdomain>.workers.dev`
    - Isi **Relay Secret**: secret yang sama
    - Klik **Simpan**, lalu **Tes Koneksi** untuk memverifikasi repo PRIVATE + relay real-time!
 
