@@ -80,6 +80,16 @@ data class CsvLinkImportUiState(
     val summary: CsvLinkImportSummary? = null
 )
 
+data class AccountLinkImportUiState(
+    val isBusy: Boolean = false,
+    val statusMessage: String = "",
+    val errorMessage: String? = null,
+    val inspected: RemoteCsvInspectResult? = null,
+    val parsedPreview: AccountImportParseResult? = null,
+    val parsedSourceLabel: String = "",
+    val failedFiles: List<CsvLinkImportFailure> = emptyList()
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as VeloRunnerApp
@@ -126,6 +136,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _csvLinkImportState = MutableStateFlow(CsvLinkImportUiState())
     val csvLinkImportState: StateFlow<CsvLinkImportUiState> = _csvLinkImportState.asStateFlow()
+
+    private val _accountLinkImportState = MutableStateFlow(AccountLinkImportUiState())
+    val accountLinkImportState: StateFlow<AccountLinkImportUiState> = _accountLinkImportState.asStateFlow()
 
     private var retryRefreshJob: Job? = null
     private var appOpsManager: AppOpsManager? = null
@@ -1038,6 +1051,206 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             onResult(parsed)
         }
+    }
+
+    fun resetAccountLinkImportState() {
+        if (!_accountLinkImportState.value.isBusy) {
+            _accountLinkImportState.value = AccountLinkImportUiState()
+        }
+    }
+
+    fun clearAccountLinkInspected() {
+        if (!_accountLinkImportState.value.isBusy) {
+            _accountLinkImportState.value = AccountLinkImportUiState()
+        }
+    }
+
+    fun consumeAccountLinkPreview() {
+        _accountLinkImportState.value = _accountLinkImportState.value.copy(
+            parsedPreview = null,
+            parsedSourceLabel = "",
+            failedFiles = emptyList()
+        )
+    }
+
+    fun inspectAccountLink(rawUrl: String, authOption: String) {
+        if (_accountLinkImportState.value.isBusy) return
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) {
+            _accountLinkImportState.value = AccountLinkImportUiState(
+                errorMessage = "Masukkan link folder/file Google Drive atau URL JSON backup akun terlebih dahulu."
+            )
+            return
+        }
+        viewModelScope.launch {
+            _accountLinkImportState.value = AccountLinkImportUiState(
+                isBusy = true,
+                statusMessage = if (CsvLinkImporter.looksLikeFolderUrl(trimmed)) {
+                    "Memindai isi folder Google Drive..."
+                } else {
+                    "Memeriksa link & mengunduh backup akun..."
+                }
+            )
+            coordinator.appendLog("INFO", "Memeriksa link backup akun / Google Drive.")
+            val (cookieHeader, authMode) = resolveCsvLinkAuth(authOption)
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    CsvLinkImporter.inspectAccountSource(trimmed, cookieHeader, authMode)
+                }
+            }
+            result.onFailure { err ->
+                val msg = err.message ?: "Gagal memeriksa link backup akun."
+                coordinator.appendLog("ERR", "Impor akun via link gagal: $msg")
+                _accountLinkImportState.value = AccountLinkImportUiState(errorMessage = msg)
+            }.onSuccess { inspected ->
+                if (inspected.normalizedUrl.isNotBlank()) {
+                    settingsStore.setLastAccountImportUrl(inspected.normalizedUrl)
+                }
+                if (inspected.isFolder) {
+                    val skippedNote = if (inspected.skippedCount > 0) {
+                        " (${inspected.skippedCount} file non-JSON dilewati)"
+                    } else ""
+                    coordinator.appendLog(
+                        "OK",
+                        "Folder '${inspected.folderName}': ditemukan ${inspected.files.size} file backup akun$skippedNote."
+                    )
+                    _accountLinkImportState.value = AccountLinkImportUiState(
+                        isBusy = false,
+                        inspected = inspected
+                    )
+                } else {
+                    performDownloadAccountLinkItems(
+                        items = inspected.files,
+                        sourceUrl = inspected.normalizedUrl.ifBlank { trimmed },
+                        cookieHeader = cookieHeader,
+                        authMode = authMode,
+                        keepInspected = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadAccountLinkItems(
+        items: List<RemoteCsvItem>,
+        sourceUrl: String,
+        authOption: String
+    ) {
+        if (_accountLinkImportState.value.isBusy) return
+        if (items.isEmpty()) {
+            _accountLinkImportState.value = _accountLinkImportState.value.copy(
+                errorMessage = "Pilih minimal 1 file backup akun terlebih dahulu."
+            )
+            return
+        }
+        val currentInspected = _accountLinkImportState.value.inspected
+        viewModelScope.launch {
+            val (cookieHeader, authMode) = resolveCsvLinkAuth(authOption)
+            performDownloadAccountLinkItems(
+                items = items,
+                sourceUrl = sourceUrl.trim(),
+                cookieHeader = cookieHeader,
+                authMode = authMode,
+                keepInspected = currentInspected
+            )
+        }
+    }
+
+    private suspend fun performDownloadAccountLinkItems(
+        items: List<RemoteCsvItem>,
+        sourceUrl: String,
+        cookieHeader: String,
+        authMode: CsvLinkAuthMode,
+        keepInspected: RemoteCsvInspectResult?
+    ) {
+        if (sourceUrl.isNotBlank()) {
+            settingsStore.setLastAccountImportUrl(sourceUrl)
+        }
+        val combinedAccounts = mutableListOf<com.example.engine.ImportedAccountRecord>()
+        val platforms = linkedSetOf<String>()
+        val loadedFileNames = mutableListOf<String>()
+        val failed = mutableListOf<CsvLinkImportFailure>()
+
+        for ((idx, item) in items.withIndex()) {
+            val label = item.displayName.ifBlank { item.name }.ifBlank { "File #${idx + 1}" }
+            _accountLinkImportState.value = AccountLinkImportUiState(
+                isBusy = true,
+                statusMessage = if (items.size == 1) {
+                    "Mengunduh $label..."
+                } else {
+                    "Mengunduh (${idx + 1}/${items.size}): $label..."
+                },
+                inspected = keepInspected
+            )
+            val downloadRes = runCatching {
+                withContext(Dispatchers.IO) {
+                    CsvLinkImporter.downloadAccountItem(item, cookieHeader, authMode)
+                }
+            }
+            val downloaded = downloadRes.getOrNull()
+            if (downloaded == null) {
+                val msg = downloadRes.exceptionOrNull()?.message ?: "Gagal mengunduh file."
+                coordinator.appendLog("ERR", "Gagal mengunduh backup akun '$label': $msg")
+                failed.add(CsvLinkImportFailure(label, msg))
+                continue
+            }
+
+            val parsed = withContext(Dispatchers.Default) {
+                AccountBackupHelper.parseImportJson(downloaded.text)
+            }
+            if (!parsed.ok) {
+                val msg = parsed.error ?: "Format backup akun tidak valid."
+                coordinator.appendLog("ERR", "File akun '${downloaded.fileName}' ditolak: $msg")
+                failed.add(CsvLinkImportFailure(downloaded.fileName, msg))
+                continue
+            }
+            if (parsed.platform.isNotBlank()) {
+                platforms.add(parsed.platform)
+            }
+            combinedAccounts.addAll(parsed.accounts)
+            loadedFileNames.add(downloaded.fileName)
+            coordinator.appendLog(
+                "OK",
+                "Backup akun '${downloaded.fileName}' dimuat (${parsed.accounts.size} akun siap dipilih Gabung/Ganti)."
+            )
+        }
+
+        if (combinedAccounts.isEmpty()) {
+            val errorText = when {
+                failed.size == 1 -> failed.first().error
+                failed.isNotEmpty() -> failed.joinToString("\n") { "• ${it.fileName}: ${it.error}" }
+                else -> "Tidak ada data akun valid yang ditemukan."
+            }
+            _accountLinkImportState.value = AccountLinkImportUiState(
+                isBusy = false,
+                errorMessage = errorText,
+                inspected = keepInspected,
+                failedFiles = failed
+            )
+            return
+        }
+
+        val platformLabel = when {
+            platforms.size == 1 -> platforms.first()
+            platforms.size > 1 -> platforms.joinToString(", ")
+            else -> ""
+        }
+        val sourceLabel = if (loadedFileNames.size == 1) {
+            loadedFileNames.first()
+        } else {
+            "${loadedFileNames.size} file backup"
+        }
+        _accountLinkImportState.value = AccountLinkImportUiState(
+            isBusy = false,
+            inspected = keepInspected,
+            parsedPreview = AccountImportParseResult(
+                ok = true,
+                platform = platformLabel,
+                accounts = combinedAccounts
+            ),
+            parsedSourceLabel = sourceLabel,
+            failedFiles = failed
+        )
     }
 
     fun applyAccountsImport(

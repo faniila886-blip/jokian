@@ -19,6 +19,12 @@ const CSV_MIME_TYPES = new Set([
   'text/plain'
 ]);
 
+const ACCOUNT_MIME_TYPES = new Set([
+  'application/json',
+  'text/json',
+  'text/plain'
+]);
+
 const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 
@@ -77,6 +83,13 @@ function ensureCsvExtension(name, isSheet) {
   return `${clean}.csv`;
 }
 
+function ensureAccountExtension(name) {
+  const clean = sanitizeFileName(name, 'akun.json');
+  const low = clean.toLowerCase();
+  if (low.endsWith('.json') || low.endsWith('.txt')) return clean;
+  return `${clean}.json`;
+}
+
 function parseContentDispositionFilename(header) {
   if (!header) return null;
   const starMatch = header.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)/i);
@@ -109,10 +122,14 @@ function extractUrlBasename(urlStr) {
   }
 }
 
-function classifyUrl(rawUrl) {
+function classifyUrl(rawUrl, target = 'csv') {
   const normalized = normalizeInputUrl(rawUrl);
   if (!normalized) {
-    throw new Error('URL tidak valid. Masukkan link http:// atau https:// (folder/file Google Drive, Google Sheets, atau link .csv langsung).');
+    throw new Error(
+      target === 'account'
+        ? 'URL tidak valid. Masukkan link http:// atau https:// (folder/file Google Drive atau link .json akun langsung).'
+        : 'URL tidak valid. Masukkan link http:// atau https:// (folder/file Google Drive, Google Sheets, atau link .csv langsung).'
+    );
   }
   const u = new URL(normalized);
   const host = u.hostname.toLowerCase();
@@ -219,7 +236,11 @@ async function fetchWithGoogleCookies(startUrl, cookieHeader, maxBytes = MAX_CSV
             redirectedToLogin: isLoginHost(currentUrl)
           };
         }
-        const nextUrl = new URL(loc, currentUrl).toString();
+        const nextObj = new URL(loc, currentUrl);
+        if (nextObj.protocol !== 'https:' && nextObj.protocol !== 'http:') {
+          throw new Error('Skema redirect URL tidak didukung.');
+        }
+        const nextUrl = nextObj.toString();
         if (isLoginHost(nextUrl) && !cookieHeader) {
           return {
             ok: false,
@@ -303,7 +324,12 @@ function isSupportedCsvFileName(name) {
   return low.endsWith('.csv') || low.endsWith('.tsv') || low.endsWith('.txt');
 }
 
-function parseEmbeddedFolderHtml(html) {
+function isSupportedAccountFileName(name) {
+  const low = String(name || '').trim().toLowerCase();
+  return low.endsWith('.json') || low.endsWith('.txt');
+}
+
+function parseEmbeddedFolderHtml(html, target = 'csv') {
   const $ = cheerio.load(html);
   const rawTitle = ($('title').first().text() || '').trim();
   const folderName = rawTitle.replace(/\s*[-–|]\s*Google Drive$/i, '').trim();
@@ -351,11 +377,17 @@ function parseEmbeddedFolderHtml(html) {
 
     if (!fileId || seen.has(fileId)) return;
 
-    if (kind === 'sheet' || isSupportedCsvFileName(title)) {
+    const supported = target === 'account'
+      ? (kind === 'drive_file' && isSupportedAccountFileName(title))
+      : (kind === 'sheet' || isSupportedCsvFileName(title));
+
+    if (supported) {
       seen.add(fileId);
       items.push({
         id: fileId,
-        name: ensureCsvExtension(title, kind === 'sheet'),
+        name: target === 'account'
+          ? ensureAccountExtension(title)
+          : ensureCsvExtension(title, kind === 'sheet'),
         displayName: title,
         kind,
         resourceKey,
@@ -371,7 +403,7 @@ function parseEmbeddedFolderHtml(html) {
   return { folderName, items, skippedCount, rawEntryCount: $('.flip-entry').length };
 }
 
-function parseFullFolderFallbackHtml(html) {
+function parseFullFolderFallbackHtml(html, target = 'csv') {
   const $ = cheerio.load(html);
   const rawTitle = ($('title').first().text() || '').trim();
   const folderName = rawTitle.replace(/\s*[-–|]\s*Google Drive$/i, '').trim();
@@ -397,7 +429,23 @@ function parseFullFolderFallbackHtml(html) {
     const mime = m[3].trim().toLowerCase();
     if (!title || mime === FOLDER_MIME || seen.has(fileId)) continue;
 
-    if (mime === SHEET_MIME) {
+    if (target === 'account') {
+      if (mime !== SHEET_MIME && (ACCOUNT_MIME_TYPES.has(mime) || isSupportedAccountFileName(title))) {
+        seen.add(fileId);
+        items.push({
+          id: fileId,
+          name: ensureAccountExtension(title),
+          displayName: title,
+          kind: 'drive_file',
+          resourceKey: '',
+          gid: '',
+          modifiedText: '',
+          url: `https://drive.google.com/file/d/${fileId}/view`
+        });
+      } else {
+        skippedCount++;
+      }
+    } else if (mime === SHEET_MIME) {
       seen.add(fileId);
       items.push({
         id: fileId,
@@ -435,14 +483,25 @@ function sortItemsNaturally(items) {
   );
 }
 
-async function inspectCsvSource(rawUrl, cookieHeader = '', authMode = 'auto') {
-  const info = classifyUrl(rawUrl);
+async function inspectAccountSource(rawUrl, cookieHeader = '', authMode = 'auto') {
+  return inspectCsvSource(rawUrl, cookieHeader, authMode, 'account');
+}
+
+async function inspectCsvSource(rawUrl, cookieHeader = '', authMode = 'auto', target = 'csv') {
+  const info = classifyUrl(rawUrl, target);
   if (info.kind !== 'folder') {
-    const defaultName = info.kind === 'sheet'
-      ? `sheet_${info.fileId.slice(0, 8)}.csv`
-      : info.kind === 'drive_file'
-        ? `drive_${info.fileId.slice(0, 8)}.csv`
-        : ensureCsvExtension(extractUrlBasename(info.url) || 'import_link.csv', false);
+    if (target === 'account' && info.kind === 'sheet') {
+      throw new Error('Link Google Sheets tidak didukung untuk import akun. Gunakan file .json atau .txt backup akun.');
+    }
+    const defaultName = target === 'account'
+      ? (info.kind === 'drive_file'
+          ? `akun_${info.fileId.slice(0, 8)}.json`
+          : ensureAccountExtension(extractUrlBasename(info.url) || 'akun_import.json'))
+      : (info.kind === 'sheet'
+          ? `sheet_${info.fileId.slice(0, 8)}.csv`
+          : info.kind === 'drive_file'
+            ? `drive_${info.fileId.slice(0, 8)}.csv`
+            : ensureCsvExtension(extractUrlBasename(info.url) || 'import_link.csv', false));
     return {
       isFolder: false,
       normalizedUrl: info.normalizedUrl,
@@ -484,7 +543,7 @@ async function inspectCsvSource(rawUrl, cookieHeader = '', authMode = 'auto') {
         continue;
       }
       if (embRes.ok && embRes.text) {
-        const parsed = parseEmbeddedFolderHtml(embRes.text);
+        const parsed = parseEmbeddedFolderHtml(embRes.text, target);
         if (parsed.items.length > 0) {
           return {
             isFolder: true,
@@ -511,7 +570,7 @@ async function inspectCsvSource(rawUrl, cookieHeader = '', authMode = 'auto') {
         continue;
       }
       if (fullRes.ok && fullRes.text) {
-        const parsedFull = parseFullFolderFallbackHtml(fullRes.text);
+        const parsedFull = parseFullFolderFallbackHtml(fullRes.text, target);
         if (parsedFull.items.length > 0) {
           return {
             isFolder: true,
@@ -566,7 +625,11 @@ function extractDriveConfirmUrl(html, baseUrl) {
   }
 }
 
-async function downloadCsvItem(item, cookieHeader = '', authMode = 'auto') {
+async function downloadAccountItem(item, cookieHeader = '', authMode = 'auto') {
+  return downloadCsvItem(item, cookieHeader, authMode, 'account');
+}
+
+async function downloadCsvItem(item, cookieHeader = '', authMode = 'auto', target = 'csv') {
   const rk = item.resourceKey ? `&resourcekey=${encodeURIComponent(item.resourceKey)}` : '';
   let candidateUrls = [];
   if (item.kind === 'drive_file') {
@@ -619,14 +682,16 @@ async function downloadCsvItem(item, cookieHeader = '', authMode = 'auto') {
           throw new Error('File kosong.');
         }
 
-        let resolvedName = item.displayName || item.name || 'import.csv';
+        let resolvedName = item.displayName || item.name || (target === 'account' ? 'akun.json' : 'import.csv');
         if (item.nameFromUrlFallback) {
           const cdName = parseContentDispositionFilename(res.contentDisposition);
           const urlName = extractUrlBasename(res.finalUrl);
           if (cdName) resolvedName = cdName;
           else if (urlName) resolvedName = urlName;
         }
-        resolvedName = ensureCsvExtension(resolvedName, item.kind === 'sheet');
+        resolvedName = target === 'account'
+          ? ensureAccountExtension(resolvedName)
+          : ensureCsvExtension(resolvedName, item.kind === 'sheet');
         return {
           fileName: resolvedName,
           text: res.text.replace(/^\uFEFF/, '')
@@ -646,7 +711,11 @@ async function downloadCsvItem(item, cookieHeader = '', authMode = 'auto') {
     throw new Error('File tidak ditemukan (HTTP 404).');
   }
   if (sawUnexpectedHtml) {
-    throw new Error('Link mengembalikan halaman web (HTML), bukan file CSV mentah.');
+    throw new Error(
+      target === 'account'
+        ? 'Link mengembalikan halaman web (HTML), bukan file JSON backup akun.'
+        : 'Link mengembalikan halaman web (HTML), bukan file CSV mentah.'
+    );
   }
   throw new Error(lastError?.message || `Gagal mengunduh file (HTTP ${lastStatus || 'ERR'}).`);
 }
@@ -655,5 +724,7 @@ module.exports = {
   classifyUrl,
   inspectCsvSource,
   downloadCsvItem,
+  inspectAccountSource,
+  downloadAccountItem,
   normalizeInputUrl
 };

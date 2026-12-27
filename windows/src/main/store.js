@@ -41,7 +41,8 @@ const DEFAULT_SETTINGS = {
   lastFormUrl: '',
   lastHrefMatched: '',
   lastCsvFileName: '',
-  lastCsvImportUrl: ''
+  lastCsvImportUrl: '',
+  lastAccountImportUrl: ''
 };
 
 function resolveUserAgent(profile) {

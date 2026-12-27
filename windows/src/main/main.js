@@ -667,19 +667,50 @@ function registerIpcHandlers() {
     }
   });
 
+  ipcMain.handle('profiles:inspect-link', (_ev, url, authOption) => {
+    return coordinator.inspectAccountLink(url, authOption);
+  });
+
+  ipcMain.handle('profiles:download-link-items', (ev, payload) => {
+    const sender = ev.sender;
+    return coordinator.downloadAccountItemsFromLink(payload || {}, (progress) => {
+      if (sender && !sender.isDestroyed()) {
+        sender.send('profiles:import-link-progress', progress);
+      }
+    });
+  });
+
+  ipcMain.handle('profiles:discard-link-preview', (_ev, previewToken) => {
+    return coordinator.discardAccountImportPreview(previewToken);
+  });
+
   ipcMain.handle('profiles:apply-import', async (_ev, payload) => {
     const filePath = payload && payload.filePath ? String(payload.filePath) : '';
+    const previewToken = payload && payload.previewToken ? String(payload.previewToken) : '';
     const mode = payload && payload.mode === 'REPLACE' ? 'REPLACE' : 'MERGE';
-    if (!filePath) return { ok: false, error: 'Path file tidak valid.' };
 
-    let parsed;
-    try {
-      const rawText = fs.readFileSync(filePath, 'utf8');
-      parsed = parseAccountsImport(rawText);
-    } catch (err) {
-      return { ok: false, error: `Gagal membaca file: ${err.message}` };
+    let parsed = null;
+    let sourceLabel = '';
+
+    if (previewToken) {
+      const cached = coordinator.consumeAccountImportPreview(previewToken);
+      if (!cached || !cached.ok || !Array.isArray(cached.accounts) || cached.accounts.length === 0) {
+        return { ok: false, error: 'Pratinjau backup akun sudah kedaluwarsa. Silakan muat ulang link.' };
+      }
+      parsed = cached;
+      sourceLabel = cached.sourceLabel || 'link backup';
+    } else if (filePath) {
+      try {
+        const rawText = fs.readFileSync(filePath, 'utf8');
+        parsed = parseAccountsImport(rawText);
+        sourceLabel = path.basename(filePath);
+      } catch (err) {
+        return { ok: false, error: `Gagal membaca file: ${err.message}` };
+      }
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+    } else {
+      return { ok: false, error: 'Sumber import akun tidak valid.' };
     }
-    if (!parsed.ok) return { ok: false, error: parsed.error };
 
     let createdCount = 0;
     let updatedCount = 0;
@@ -749,8 +780,8 @@ function registerIpcHandlers() {
     }
 
     const msg = mode === 'REPLACE'
-      ? `Import selesai (ganti semua): ${createdCount} akun dimuat dari '${path.basename(filePath)}'.`
-      : `Import selesai (gabung): ${createdCount} baru, ${updatedCount} diperbarui dari '${path.basename(filePath)}'.`;
+      ? `Import selesai (ganti semua): ${createdCount} akun dimuat dari '${sourceLabel}'.`
+      : `Import selesai (gabung): ${createdCount} baru, ${updatedCount} diperbarui dari '${sourceLabel}'.`;
     coordinator.appendLog('OK', msg);
     coordinator.scheduleBroadcast(true);
     return {

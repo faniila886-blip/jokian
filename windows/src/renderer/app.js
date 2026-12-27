@@ -329,6 +329,7 @@
   }
 
   function openImportProfilesModal(info) {
+    let applied = false;
     const listNodes = (info.accounts || []).map((acc, idx) =>
       h('div', {
         class: 'space-between',
@@ -345,39 +346,385 @@
       )
     );
 
+    const failList = Array.isArray(info.failed) ? info.failed : [];
+    const warningNode = failList.length > 0
+      ? h('div', {
+          class: 'link-import-banner error',
+          text: `Sebagian file dilewati:\n${failList.map((x) => `• ${x.fileName}: ${x.error}`).join('\n')}`
+        })
+      : null;
+
     const runImport = async (mode) => {
       if (mode === 'REPLACE' && !confirm(`Semua akun yang ada saat ini akan diganti dengan ${info.totalCount} akun dari file ini. Lanjutkan?`)) {
         return;
       }
-      const res = await api.applyImportProfiles({ filePath: info.filePath, mode });
+      const payload = info.previewToken
+        ? { previewToken: info.previewToken, mode }
+        : { filePath: info.filePath, mode };
+      const res = await api.applyImportProfiles(payload);
       if (!res || !res.ok) {
         showToast(res?.error || 'Gagal mengimpor akun.');
         return;
       }
-      closeModal();
+      applied = true;
+      closeModal(true);
       showToast(mode === 'REPLACE'
         ? `Import selesai: ${res.createdCount} akun dimuat.`
         : `Import selesai: ${res.createdCount} baru, ${res.updatedCount} diperbarui.`);
     };
 
+    const bodyNodes = [
+      h('div', {
+        class: 'card-sub',
+        text: `Ditemukan ${info.totalCount} akun${info.platform ? ` (sumber: ${info.platform})` : ''}. Pilih "Gabung & Perbarui" agar akun lain tetap aman, atau "Ganti Semua" untuk menyamakan persis dengan file.`
+      })
+    ];
+    if (warningNode) bodyNodes.push(warningNode);
+    bodyNodes.push(
+      h('div', {
+        style: 'display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto;'
+      }, ...listNodes)
+    );
+
     openModal({
       title: `Import Akun — ${info.fileName}`,
       wide: true,
-      bodyNodes: [
-        h('div', {
-          class: 'card-sub',
-          text: `Ditemukan ${info.totalCount} akun${info.platform ? ` (sumber: ${info.platform})` : ''}. Pilih "Gabung & Perbarui" agar akun lain tetap aman, atau "Ganti Semua" untuk menyamakan persis dengan file.`
-        }),
-        h('div', {
-          style: 'display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto;'
-        }, ...listNodes)
-      ],
+      onClose: () => {
+        if (!applied && info.previewToken) {
+          api.discardAccountLinkPreview(info.previewToken);
+        }
+      },
+      bodyNodes,
       footerNodes: [
-        h('button', { class: 'btn btn-ghost', text: 'Batal', onClick: closeModal }),
+        h('button', { class: 'btn btn-ghost', text: 'Batal', onClick: () => closeModal() }),
         h('button', { class: 'btn btn-amber', text: 'Ganti Semua', onClick: () => runImport('REPLACE') }),
         h('button', { class: 'btn btn-emerald', text: 'Gabung & Perbarui', onClick: () => runImport('MERGE') })
       ]
     });
+  }
+
+  function openImportProfilesLinkModal() {
+    const savedUrl = state?.settings?.lastAccountImportUrl || '';
+    const profiles = (state?.profiles || []).filter((p) => p.hasAuth || (p.cookieLength || 0) > 0);
+
+    let inspected = null;
+    let selectedIds = new Set();
+    let isBusy = false;
+
+    const urlInput = h('input', {
+      class: 'input grow',
+      value: savedUrl,
+      placeholder: 'https://drive.google.com/file/d/... atau folder Google Drive'
+    });
+    const pasteBtn = h('button', {
+      class: 'btn btn-ghost btn-sm',
+      text: 'Tempel',
+      onClick: async () => {
+        if (isBusy) return;
+        const clip = await api.readClipboard();
+        if (clip && clip.trim()) {
+          urlInput.value = clip.trim();
+          resetInspected();
+          syncButtons();
+        } else {
+          showToast('Clipboard kosong');
+        }
+      }
+    });
+
+    const authSelect = h('select', { class: 'select' },
+      h('option', { value: 'auto', text: 'Otomatis (Publik → Akun Login)' }),
+      h('option', { value: 'public', text: 'Publik saja (tanpa login)' }),
+      ...profiles.map((p) =>
+        h('option', {
+          value: String(p.id),
+          text: `Akun: ${p.name}${p.googleEmail ? ` (${p.googleEmail})` : ''}`
+        })
+      )
+    );
+
+    const statusBox = h('div', { class: 'link-import-banner hidden' });
+    const folderContainer = h('div', { class: 'hidden' });
+
+    const cancelBtn = h('button', { class: 'btn btn-ghost', text: 'Tutup', onClick: () => closeModal() });
+    const primaryBtn = h('button', { class: 'btn btn-cyan', text: 'Muat Akun' });
+
+    function setStatus(kind, message) {
+      if (!message) {
+        statusBox.className = 'link-import-banner hidden';
+        statusBox.textContent = '';
+        return;
+      }
+      statusBox.className = `link-import-banner ${kind}`;
+      statusBox.textContent = message;
+    }
+
+    function setBusy(nextBusy) {
+      isBusy = nextBusy;
+      modalLocked = nextBusy;
+      urlInput.disabled = nextBusy;
+      pasteBtn.disabled = nextBusy;
+      authSelect.disabled = nextBusy;
+      cancelBtn.disabled = nextBusy;
+      syncButtons();
+    }
+
+    function resetInspected() {
+      inspected = null;
+      selectedIds = new Set();
+      folderContainer.classList.add('hidden');
+      folderContainer.textContent = '';
+    }
+
+    function syncButtons() {
+      if (isBusy) {
+        primaryBtn.disabled = true;
+        return;
+      }
+      if (inspected) {
+        const count = selectedIds.size;
+        primaryBtn.className = 'btn btn-emerald';
+        primaryBtn.textContent = count > 0 ? `Muat ${count} File Terpilih` : 'Pilih File Dulu';
+        primaryBtn.disabled = count === 0;
+      } else {
+        const hasUrl = Boolean(urlInput.value.trim());
+        primaryBtn.className = 'btn btn-cyan';
+        primaryBtn.textContent = looksLikeDriveFolderUrl(urlInput.value) ? 'Cek Isi Folder' : 'Muat Akun';
+        primaryBtn.disabled = !hasUrl;
+      }
+    }
+
+    function renderFolderList() {
+      folderContainer.textContent = '';
+      if (!inspected) {
+        folderContainer.classList.add('hidden');
+        return;
+      }
+      folderContainer.classList.remove('hidden');
+
+      const files = inspected.files || [];
+      const header = h('div', { class: 'drive-list-header' },
+        h('div', null,
+          h('div', { style: 'font-weight: 700; font-size: 12px;', text: `📁 ${inspected.folderName}` }),
+          h('div', {
+            class: 'card-sub mono',
+            text: `${files.length} file backup akun${inspected.skippedCount > 0 ? ` • ${inspected.skippedCount} non-JSON dilewati` : ''}`
+          })
+        ),
+        h('div', { class: 'row' },
+          h('button', {
+            class: 'btn btn-ghost btn-sm',
+            text: 'Pilih Semua',
+            disabled: files.length === 0,
+            onClick: () => {
+              selectedIds = new Set(files.map((f) => f.id));
+              renderFolderList();
+              syncButtons();
+            }
+          }),
+          h('button', {
+            class: 'btn btn-ghost btn-sm',
+            text: 'Kosongkan',
+            disabled: files.length === 0,
+            onClick: () => {
+              selectedIds = new Set();
+              renderFolderList();
+              syncButtons();
+            }
+          }),
+          h('button', {
+            class: 'btn btn-ghost btn-sm',
+            text: '↻ Muat Ulang',
+            onClick: () => runInspect(true)
+          })
+        )
+      );
+
+      const scroll = h('div', { class: 'drive-list-scroll' });
+      if (files.length === 0) {
+        scroll.appendChild(
+          h('div', {
+            class: 'empty-state',
+            style: 'border: none; border-radius: 0;',
+            text: inspected.skippedCount > 0
+              ? 'Tidak ada file .json / .txt backup akun di folder ini (hanya file lain yang dilewati).'
+              : 'Folder kosong atau tidak ada file backup akun yang dapat dibaca.'
+          })
+        );
+      } else {
+        for (const f of files) {
+          const isChecked = selectedIds.has(f.id);
+          const cb = h('input', {
+            type: 'checkbox',
+            checked: isChecked,
+            onChange: () => {
+              if (cb.checked) selectedIds.add(f.id);
+              else selectedIds.delete(f.id);
+              syncButtons();
+            }
+          });
+          const extBadge = h('span', {
+            class: 'badge green',
+            text: String(f.name || '').toLowerCase().endsWith('.txt') ? 'TXT' : 'JSON'
+          });
+          scroll.appendChild(
+            h('label', { class: 'drive-file-row' },
+              cb,
+              h('div', { class: 'grow' },
+                h('div', {
+                  class: 'mono',
+                  style: 'font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
+                  title: f.displayName || f.name,
+                  text: f.name
+                }),
+                f.modifiedText ? h('div', { class: 'card-sub mono', text: `Diubah: ${f.modifiedText}` }) : null
+              ),
+              extBadge
+            )
+          );
+        }
+      }
+
+      folderContainer.appendChild(h('div', { class: 'drive-list-box' }, header, scroll));
+      if (files.length >= 50) {
+        folderContainer.appendChild(
+          h('div', {
+            class: 'card-sub',
+            style: 'margin-top: 6px;',
+            text: 'Catatan: tampilan folder Google Drive publik menampilkan sekitar 50 file pertama. Jika ada lebih banyak, bagi ke beberapa folder atau impor langsung via link file.'
+          })
+        );
+      }
+    }
+
+    async function runDownload(items, sourceUrl) {
+      setBusy(true);
+      setStatus('info', items.length === 1
+        ? `Mengunduh ${items[0].name || 'backup akun'}...`
+        : `Menyiapkan unduhan ${items.length} file backup akun...`
+      );
+      primaryBtn.textContent = 'Mengunduh...';
+      try {
+        const res = await api.downloadAccountLinkItems({
+          items,
+          sourceUrl,
+          authOption: authSelect.value
+        });
+        if (!res || !res.ok) {
+          setStatus('error', res?.error || 'Gagal mengunduh file backup akun.');
+          return;
+        }
+        setBusy(false);
+        closeModal(true);
+        openImportProfilesModal(res);
+      } catch (err) {
+        setStatus('error', err?.message || 'Terjadi kesalahan saat mengunduh backup akun.');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function runInspect(keepFolderBox = false) {
+      const rawUrl = urlInput.value.trim();
+      if (!rawUrl) {
+        setStatus('error', 'Masukkan link folder/file Google Drive atau URL JSON backup akun terlebih dahulu.');
+        return;
+      }
+      if (!keepFolderBox) resetInspected();
+      setBusy(true);
+      setStatus('info', looksLikeDriveFolderUrl(rawUrl)
+        ? 'Memindai isi folder Google Drive...'
+        : 'Memeriksa link & mengunduh backup akun...'
+      );
+      primaryBtn.textContent = 'Memuat...';
+      try {
+        const res = await api.inspectAccountLink(rawUrl, authSelect.value);
+        if (!res || !res.ok) {
+          resetInspected();
+          setStatus('error', res?.error || 'Gagal membaca link backup akun.');
+          return;
+        }
+        if (res.normalizedUrl) urlInput.value = res.normalizedUrl;
+        if (res.isFolder) {
+          inspected = res;
+          selectedIds = new Set((res.files || []).map((f) => f.id));
+          setStatus('', '');
+          renderFolderList();
+          if ((res.files || []).length === 0) {
+            setStatus('info', res.skippedCount > 0
+              ? `Folder terbuka, tetapi tidak ada file .json / .txt backup akun (${res.skippedCount} file non-JSON dilewati).`
+              : 'Folder terbuka, tetapi belum ada file backup akun di dalamnya.'
+            );
+          }
+        } else {
+          await runDownload(res.files || [], res.normalizedUrl || rawUrl);
+          return;
+        }
+      } catch (err) {
+        resetInspected();
+        setStatus('error', err?.message || 'Gagal memeriksa link.');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    urlInput.addEventListener('input', () => {
+      if (inspected) resetInspected();
+      setStatus('', '');
+      syncButtons();
+    });
+    urlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !isBusy && !inspected && urlInput.value.trim()) {
+        runInspect(false);
+      }
+    });
+    primaryBtn.addEventListener('click', () => {
+      if (isBusy) return;
+      if (inspected) {
+        const chosen = (inspected.files || []).filter((f) => selectedIds.has(f.id));
+        runDownload(chosen, inspected.normalizedUrl || urlInput.value.trim());
+      } else {
+        runInspect(false);
+      }
+    });
+
+    const unsubProgress = api.onAccountLinkProgress((info) => {
+      if (!info || !isBusy) return;
+      setStatus('info', `Mengunduh (${info.index}/${info.total}): ${info.fileName}...`);
+    });
+
+    syncButtons();
+
+    openModal({
+      title: 'Impor Akun via Link / Google Drive',
+      wide: true,
+      onClose: () => {
+        if (typeof unsubProgress === 'function') unsubProgress();
+      },
+      bodyNodes: [
+        h('div', {
+          class: 'card-sub',
+          text: "Mendukung folder Google Drive, file Google Drive, dan URL .json / .txt backup akun langsung (termasuk Dropbox/GitHub). Pastikan izin berbagi Google Drive disetel ke 'Siapa saja yang memiliki link' (Pelihat), atau pilih akun Google yang sudah login."
+        }),
+        h('div', {
+          class: 'link-import-banner info',
+          style: 'border-color: rgba(255,179,0,0.45); background: rgba(255,179,0,0.12); color: var(--amber);',
+          text: 'Keamanan: file backup akun berisi cookies login Google. Setelah selesai diimpor, sebaiknya matikan akses link publik atau hapus file dari Drive.'
+        }),
+        h('div', null,
+          h('label', { class: 'field-label', text: 'Link Folder Google Drive / File JSON Akun' }),
+          h('div', { class: 'row' }, urlInput, pasteBtn)
+        ),
+        h('div', null,
+          h('label', { class: 'field-label', text: 'Akses Akun Google (opsional)' }),
+          authSelect
+        ),
+        statusBox,
+        folderContainer
+      ],
+      footerNodes: [cancelBtn, primaryBtn]
+    });
+    urlInput.focus();
   }
 
   function openPasteCsvModal() {
@@ -1544,6 +1891,7 @@
     }
     openImportProfilesModal(res);
   });
+  $('importProfilesLinkBtn').addEventListener('click', openImportProfilesLinkModal);
 
   // CSV
   $('importCsvFileBtn').addEventListener('click', async () => {

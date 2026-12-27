@@ -30,6 +30,14 @@ contextBridge.exposeInMainWorld('gformApi', {
   clearProfileSession: (id) => ipcRenderer.invoke('profile:clear-session', id),
   exportProfiles: () => ipcRenderer.invoke('profiles:export'),
   inspectImportProfiles: () => ipcRenderer.invoke('profiles:inspect-import'),
+  inspectAccountLink: (url, authOption) => ipcRenderer.invoke('profiles:inspect-link', url, authOption),
+  downloadAccountLinkItems: (payload) => ipcRenderer.invoke('profiles:download-link-items', payload),
+  discardAccountLinkPreview: (previewToken) => ipcRenderer.invoke('profiles:discard-link-preview', previewToken),
+  onAccountLinkProgress: (cb) => {
+    const handler = (_event, info) => cb(info);
+    ipcRenderer.on('profiles:import-link-progress', handler);
+    return () => ipcRenderer.removeListener('profiles:import-link-progress', handler);
+  },
   applyImportProfiles: (payload) => ipcRenderer.invoke('profiles:apply-import', payload),
 
   // CSV

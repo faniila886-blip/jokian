@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const { clipboard } = require('electron');
 const { hasSapisidAuth } = require('./store');
 const { extractCookiesFromProfile } = require('./googleAuth');
@@ -7,7 +8,13 @@ const { extractGoogleFormLinks, extractUrls } = require('./linkExtractor');
 const { PhotoCompressor } = require('./photoCompressor');
 const { GoogleFormApiEngine } = require('./formEngine');
 const csvParser = require('./csvParser');
-const { inspectCsvSource, downloadCsvItem } = require('./csvLinkImporter');
+const {
+  inspectCsvSource,
+  downloadCsvItem,
+  inspectAccountSource,
+  downloadAccountItem
+} = require('./csvLinkImporter');
+const { parseAccountsImport } = require('./accountBackup');
 const { fmtStamp, buildStatusEntries, buildStatusDataContent } = require('./reportExporter');
 const { GithubRunnerClient, normalizeConfig } = require('./githubRunnerClient');
 
@@ -1335,6 +1342,133 @@ class AutomationCoordinator {
       failed,
       error: imported.length === 0 ? (failed[0]?.error || 'Semua file gagal diimpor.') : ''
     };
+  }
+
+  async inspectAccountLink(rawUrl, authOption = 'auto') {
+    const { cookieHeader, authMode } = this.resolveCsvLinkAuth(authOption);
+    this.appendLog('INFO', 'Memeriksa link backup akun / Google Drive.');
+    try {
+      const result = await inspectAccountSource(rawUrl, cookieHeader, authMode);
+      if (result.normalizedUrl) {
+        this.store.updateSettings({ lastAccountImportUrl: result.normalizedUrl });
+        this.scheduleBroadcast();
+      }
+      if (result.isFolder) {
+        this.appendLog(
+          'OK',
+          `Folder '${result.folderName}': ditemukan ${result.files.length} file backup akun${result.skippedCount > 0 ? ` (${result.skippedCount} file non-JSON dilewati)` : ''}.`
+        );
+      }
+      return { ok: true, ...result };
+    } catch (err) {
+      const msg = err?.message || 'Gagal memeriksa link backup akun.';
+      this.appendLog('ERR', `Impor akun via link gagal: ${msg}`);
+      return { ok: false, error: msg };
+    }
+  }
+
+  async downloadAccountItemsFromLink({ items, sourceUrl, authOption = 'auto' } = {}, onProgress) {
+    const list = Array.isArray(items) ? items : [];
+    if (list.length === 0) {
+      return { ok: false, error: 'Tidak ada file backup akun yang dipilih.', failed: [] };
+    }
+    if (sourceUrl && String(sourceUrl).trim()) {
+      this.store.updateSettings({ lastAccountImportUrl: String(sourceUrl).trim() });
+    }
+
+    const { cookieHeader, authMode } = this.resolveCsvLinkAuth(authOption);
+    const combinedAccounts = [];
+    const platforms = new Set();
+    const loadedFileNames = [];
+    const failed = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      const label = item.displayName || item.name || `File #${i + 1}`;
+      if (typeof onProgress === 'function') {
+        onProgress({ index: i + 1, total: list.length, fileName: label });
+      }
+      try {
+        const downloaded = await downloadAccountItem(item, cookieHeader, authMode);
+        const parsed = parseAccountsImport(downloaded.text);
+        if (!parsed.ok) {
+          const msg = parsed.error || 'Format backup akun tidak valid.';
+          this.appendLog('ERR', `File akun '${downloaded.fileName || label}' ditolak: ${msg}`);
+          failed.push({ fileName: downloaded.fileName || label, error: msg });
+          continue;
+        }
+        if (parsed.platform) platforms.add(parsed.platform);
+        combinedAccounts.push(...parsed.accounts);
+        loadedFileNames.push(downloaded.fileName);
+        this.appendLog(
+          'OK',
+          `Backup akun '${downloaded.fileName}' dimuat (${parsed.accounts.length} akun siap dipilih Gabung/Ganti).`
+        );
+      } catch (err) {
+        const msg = err?.message || 'Gagal mengunduh file.';
+        this.appendLog('ERR', `Gagal mengunduh backup akun '${label}': ${msg}`);
+        failed.push({ fileName: label, error: msg });
+      }
+    }
+
+    if (combinedAccounts.length === 0) {
+      const errText = failed.length > 1
+        ? failed.map((f) => `• ${f.fileName}: ${f.error}`).join('\n')
+        : (failed[0]?.error || 'Tidak ada data akun valid yang ditemukan.');
+      return { ok: false, error: errText, failed };
+    }
+
+    if (!this._pendingAccountImports) {
+      this._pendingAccountImports = new Map();
+    }
+    // Keep cache bounded
+    if (this._pendingAccountImports.size > 10) {
+      const oldestKey = this._pendingAccountImports.keys().next().value;
+      if (oldestKey) this._pendingAccountImports.delete(oldestKey);
+    }
+
+    const previewToken = crypto.randomUUID();
+    const sourceLabel = loadedFileNames.length === 1
+      ? loadedFileNames[0]
+      : `${loadedFileNames.length} file backup`;
+    const platform = Array.from(platforms).join(', ');
+
+    this._pendingAccountImports.set(previewToken, {
+      ok: true,
+      platform,
+      sourceLabel,
+      accounts: combinedAccounts,
+      createdAt: Date.now()
+    });
+
+    this.scheduleBroadcast();
+    return {
+      ok: true,
+      previewToken,
+      fileName: sourceLabel,
+      platform,
+      totalCount: combinedAccounts.length,
+      failed,
+      accounts: combinedAccounts.map((a) => ({
+        name: a.name,
+        googleEmail: a.googleEmail,
+        hasAuth: a.hasAuth,
+        cookieCount: a.cookieCount
+      }))
+    };
+  }
+
+  consumeAccountImportPreview(previewToken) {
+    if (!this._pendingAccountImports || !previewToken) return null;
+    const key = String(previewToken);
+    const entry = this._pendingAccountImports.get(key) || null;
+    this._pendingAccountImports.delete(key);
+    return entry;
+  }
+
+  discardAccountImportPreview(previewToken) {
+    if (!this._pendingAccountImports || !previewToken) return false;
+    return this._pendingAccountImports.delete(String(previewToken));
   }
 
   updateCsvDatasetFromText(datasetId, newName, rawText) {

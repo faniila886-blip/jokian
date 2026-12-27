@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Cookie
@@ -118,13 +119,17 @@ fun ProfilesScreen(
     val csvDatasets by viewModel.csvDatasets.collectAsStateWithLifecycle()
     val allCsvRows by viewModel.csvRows.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val accountLinkState by viewModel.accountLinkImportState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<BrowserProfile?>(null) }
     var pastingProfile by remember { mutableStateOf<BrowserProfile?>(null) }
     var pendingImport by remember { mutableStateOf<AccountImportParseResult?>(null) }
+    var pendingImportSource by remember { mutableStateOf("") }
+    var pendingImportWarning by remember { mutableStateOf<String?>(null) }
     var showReplaceConfirm by remember { mutableStateOf(false) }
+    var showLinkImportDialog by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -140,6 +145,8 @@ fun ProfilesScreen(
         if (uri != null) {
             viewModel.inspectAccountsImportUri(uri, context) { parsed ->
                 if (parsed.ok) {
+                    pendingImportSource = ""
+                    pendingImportWarning = null
                     pendingImport = parsed
                 }
             }
@@ -248,13 +255,42 @@ fun ProfilesScreen(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = "Import Akun",
+                                        text = "Import File",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                            }
+                            Spacer(Modifier.size(4.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.resetAccountLinkImportState()
+                                    showLinkImportDialog = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("import_accounts_link_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudDownload,
+                                    contentDescription = "Import akun via link atau Google Drive",
+                                    tint = ElectricCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Impor Akun via Link / Drive",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ElectricCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -369,15 +405,47 @@ fun ProfilesScreen(
         )
     }
 
+    if (showLinkImportDialog) {
+        AccountImportLinkDialog(
+            initialUrl = settings.lastAccountImportUrl,
+            profiles = profiles,
+            state = accountLinkState,
+            onUrlEdited = { viewModel.clearAccountLinkInspected() },
+            onInspect = { url, authOption ->
+                viewModel.inspectAccountLink(url, authOption)
+            },
+            onDownloadItems = { items, sourceUrl, authOption ->
+                viewModel.downloadAccountLinkItems(items, sourceUrl, authOption)
+            },
+            onPreviewReady = { parsed, sourceLabel, partialWarning ->
+                viewModel.consumeAccountLinkPreview()
+                showLinkImportDialog = false
+                pendingImportSource = sourceLabel
+                pendingImportWarning = partialWarning
+                pendingImport = parsed
+            },
+            onDismiss = {
+                showLinkImportDialog = false
+                viewModel.resetAccountLinkImportState()
+            }
+        )
+    }
+
     pendingImport?.let { parsed ->
         ImportAccountsDialog(
             parsed = parsed,
+            sourceLabel = pendingImportSource,
+            partialWarning = pendingImportWarning,
             onDismiss = {
                 pendingImport = null
+                pendingImportSource = ""
+                pendingImportWarning = null
                 showReplaceConfirm = false
             },
             onMerge = {
                 pendingImport = null
+                pendingImportSource = ""
+                pendingImportWarning = null
                 showReplaceConfirm = false
                 viewModel.applyAccountsImport(parsed, AccountImportMode.MERGE, context)
             },
@@ -400,6 +468,8 @@ fun ProfilesScreen(
                     onClick = {
                         showReplaceConfirm = false
                         pendingImport = null
+                        pendingImportSource = ""
+                        pendingImportWarning = null
                         if (parsed != null) {
                             viewModel.applyAccountsImport(parsed, AccountImportMode.REPLACE, context)
                         }
@@ -1071,13 +1141,25 @@ private fun PasteCookiesDialog(
 @Composable
 private fun ImportAccountsDialog(
     parsed: AccountImportParseResult,
+    sourceLabel: String = "",
+    partialWarning: String? = null,
     onDismiss: () -> Unit,
     onMerge: () -> Unit,
     onRequestReplace: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Import Akun (${parsed.accounts.size})") },
+        title = {
+            Text(
+                text = if (sourceLabel.isNotBlank()) {
+                    "Import Akun (${parsed.accounts.size}) — $sourceLabel"
+                } else {
+                    "Import Akun (${parsed.accounts.size})"
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
         text = {
             Column(
                 modifier = Modifier
@@ -1090,6 +1172,23 @@ private fun ImportAccountsDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                if (!partialWarning.isNullOrBlank()) {
+                    Surface(
+                        color = AmberGold.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Sebagian file dilewati:\n$partialWarning",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            color = AmberGold,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
 
                 parsed.accounts.forEachIndexed { idx, acc ->
                     Surface(

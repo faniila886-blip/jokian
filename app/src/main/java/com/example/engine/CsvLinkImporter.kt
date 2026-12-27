@@ -41,6 +41,8 @@ data class DownloadedCsvFile(
 
 enum class CsvLinkAuthMode { AUTO, PUBLIC, PROFILE }
 
+enum class RemoteLinkTarget { CSV, ACCOUNT }
+
 object CsvLinkImporter {
 
     private const val MAX_CSV_BYTES = 10 * 1024 * 1024 // 10 MB
@@ -57,6 +59,12 @@ object CsvLinkImporter {
         "application/vnd.ms-excel",
         "application/vnd.msexcel",
         "text/tab-separated-values",
+        "text/plain"
+    )
+
+    private val accountMimeTypes = setOf(
+        "application/json",
+        "text/json",
         "text/plain"
     )
 
@@ -140,9 +148,21 @@ object CsvLinkImporter {
         return "$clean.csv"
     }
 
+    private fun ensureAccountExtension(name: String?): String {
+        val clean = sanitizeFileName(name, "akun.json")
+        val low = clean.lowercase(Locale.US)
+        if (low.endsWith(".json") || low.endsWith(".txt")) return clean
+        return "$clean.json"
+    }
+
     private fun isSupportedCsvFileName(name: String): Boolean {
         val low = name.trim().lowercase(Locale.US)
         return low.endsWith(".csv") || low.endsWith(".tsv") || low.endsWith(".txt")
+    }
+
+    private fun isSupportedAccountFileName(name: String): Boolean {
+        val low = name.trim().lowercase(Locale.US)
+        return low.endsWith(".json") || low.endsWith(".txt")
     }
 
     private fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
@@ -176,10 +196,14 @@ object CsvLinkImporter {
         return last
     }
 
-    private fun classifyUrl(rawUrl: String): ClassifiedUrl {
+    private fun classifyUrl(rawUrl: String, target: RemoteLinkTarget = RemoteLinkTarget.CSV): ClassifiedUrl {
         val u = normalizeInputUrl(rawUrl)
             ?: throw IllegalArgumentException(
-                "URL tidak valid. Masukkan link http:// atau https:// (folder/file Google Drive, Google Sheets, atau link .csv langsung)."
+                if (target == RemoteLinkTarget.ACCOUNT) {
+                    "URL tidak valid. Masukkan link http:// atau https:// (folder/file Google Drive atau link .json akun langsung)."
+                } else {
+                    "URL tidak valid. Masukkan link http:// atau https:// (folder/file Google Drive, Google Sheets, atau link .csv langsung)."
+                }
             )
         val normalized = u.toString()
         val host = u.host.lowercase(Locale.US)
@@ -324,6 +348,9 @@ object CsvLinkImporter {
                     }
                     val nextUrl = currentUrl.resolve(loc)
                         ?: throw IllegalStateException("Redirect URL tidak valid.")
+                    if (nextUrl.scheme != "https" && nextUrl.scheme != "http") {
+                        throw IllegalStateException("Skema redirect URL tidak didukung.")
+                    }
                     if (isLoginHost(nextUrl) && cookieHeader.isBlank()) {
                         return FetchResult(
                             ok = false,
@@ -393,7 +420,7 @@ object CsvLinkImporter {
         val skippedCount: Int
     )
 
-    private fun parseEmbeddedFolderHtml(html: String): ParsedFolder {
+    private fun parseEmbeddedFolderHtml(html: String, target: RemoteLinkTarget): ParsedFolder {
         val doc = Jsoup.parse(html)
         val rawTitle = doc.title().trim()
         val folderName = rawTitle.replace(Regex("\\s*[-–|]\\s*Google Drive$", RegexOption.IGNORE_CASE), "").trim()
@@ -434,11 +461,20 @@ object CsvLinkImporter {
 
             if (fileId.isEmpty() || !seen.add(fileId)) continue
 
-            if (kind == RemoteCsvKind.SHEET || isSupportedCsvFileName(title)) {
+            val supported = when (target) {
+                RemoteLinkTarget.CSV -> kind == RemoteCsvKind.SHEET || isSupportedCsvFileName(title)
+                RemoteLinkTarget.ACCOUNT -> kind == RemoteCsvKind.DRIVE_FILE && isSupportedAccountFileName(title)
+            }
+
+            if (supported) {
+                val resolvedName = when (target) {
+                    RemoteLinkTarget.CSV -> ensureCsvExtension(title, kind == RemoteCsvKind.SHEET)
+                    RemoteLinkTarget.ACCOUNT -> ensureAccountExtension(title)
+                }
                 items.add(
                     RemoteCsvItem(
                         id = fileId,
-                        name = ensureCsvExtension(title, kind == RemoteCsvKind.SHEET),
+                        name = resolvedName,
                         displayName = title,
                         kind = kind,
                         resourceKey = resourceKey,
@@ -454,7 +490,7 @@ object CsvLinkImporter {
         return ParsedFolder(folderName, items, skippedCount)
     }
 
-    private fun parseFullFolderFallbackHtml(html: String): ParsedFolder {
+    private fun parseFullFolderFallbackHtml(html: String, target: RemoteLinkTarget): ParsedFolder {
         val doc = Jsoup.parse(html)
         val rawTitle = doc.title().trim()
         val folderName = rawTitle.replace(Regex("\\s*[-–|]\\s*Google Drive$", RegexOption.IGNORE_CASE), "").trim()
@@ -478,26 +514,40 @@ object CsvLinkImporter {
             val mime = m.groupValues[3].trim().lowercase(Locale.US)
             if (title.isEmpty() || mime == FOLDER_MIME || !seen.add(fileId)) continue
 
-            when {
-                mime == SHEET_MIME -> items.add(
-                    RemoteCsvItem(
-                        id = fileId,
-                        name = ensureCsvExtension(title, true),
-                        displayName = title,
-                        kind = RemoteCsvKind.SHEET,
-                        url = "https://docs.google.com/spreadsheets/d/$fileId/export?format=csv"
+            when (target) {
+                RemoteLinkTarget.CSV -> when {
+                    mime == SHEET_MIME -> items.add(
+                        RemoteCsvItem(
+                            id = fileId,
+                            name = ensureCsvExtension(title, true),
+                            displayName = title,
+                            kind = RemoteCsvKind.SHEET,
+                            url = "https://docs.google.com/spreadsheets/d/$fileId/export?format=csv"
+                        )
                     )
-                )
-                mime in csvMimeTypes || isSupportedCsvFileName(title) -> items.add(
-                    RemoteCsvItem(
-                        id = fileId,
-                        name = ensureCsvExtension(title, false),
-                        displayName = title,
-                        kind = RemoteCsvKind.DRIVE_FILE,
-                        url = "https://drive.google.com/file/d/$fileId/view"
+                    mime in csvMimeTypes || isSupportedCsvFileName(title) -> items.add(
+                        RemoteCsvItem(
+                            id = fileId,
+                            name = ensureCsvExtension(title, false),
+                            displayName = title,
+                            kind = RemoteCsvKind.DRIVE_FILE,
+                            url = "https://drive.google.com/file/d/$fileId/view"
+                        )
                     )
-                )
-                else -> skippedCount++
+                    else -> skippedCount++
+                }
+                RemoteLinkTarget.ACCOUNT -> when {
+                    mime != SHEET_MIME && (mime in accountMimeTypes || isSupportedAccountFileName(title)) -> items.add(
+                        RemoteCsvItem(
+                            id = fileId,
+                            name = ensureAccountExtension(title),
+                            displayName = title,
+                            kind = RemoteCsvKind.DRIVE_FILE,
+                            url = "https://drive.google.com/file/d/$fileId/view"
+                        )
+                    )
+                    else -> skippedCount++
+                }
             }
         }
         return ParsedFolder(folderName, items, skippedCount)
@@ -521,17 +571,33 @@ object CsvLinkImporter {
         }
     }
 
-    fun inspectSource(
+    fun inspectAccountSource(
         rawUrl: String,
         cookieHeader: String = "",
         authMode: CsvLinkAuthMode = CsvLinkAuthMode.AUTO
+    ): RemoteCsvInspectResult = inspectSource(rawUrl, cookieHeader, authMode, RemoteLinkTarget.ACCOUNT)
+
+    fun inspectSource(
+        rawUrl: String,
+        cookieHeader: String = "",
+        authMode: CsvLinkAuthMode = CsvLinkAuthMode.AUTO,
+        target: RemoteLinkTarget = RemoteLinkTarget.CSV
     ): RemoteCsvInspectResult {
-        val info = classifyUrl(rawUrl)
+        val info = classifyUrl(rawUrl, target)
         if (info.kind != RemoteCsvKind.FOLDER) {
-            val defaultName = when (info.kind) {
-                RemoteCsvKind.SHEET -> "sheet_${info.id.take(8)}.csv"
-                RemoteCsvKind.DRIVE_FILE -> "drive_${info.id.take(8)}.csv"
-                else -> ensureCsvExtension(extractUrlBasename(info.url) ?: "import_link.csv", false)
+            if (target == RemoteLinkTarget.ACCOUNT && info.kind == RemoteCsvKind.SHEET) {
+                throw IllegalArgumentException("Link Google Sheets tidak didukung untuk import akun. Gunakan file .json atau .txt backup akun.")
+            }
+            val defaultName = when (target) {
+                RemoteLinkTarget.CSV -> when (info.kind) {
+                    RemoteCsvKind.SHEET -> "sheet_${info.id.take(8)}.csv"
+                    RemoteCsvKind.DRIVE_FILE -> "drive_${info.id.take(8)}.csv"
+                    else -> ensureCsvExtension(extractUrlBasename(info.url) ?: "import_link.csv", false)
+                }
+                RemoteLinkTarget.ACCOUNT -> when (info.kind) {
+                    RemoteCsvKind.DRIVE_FILE -> "akun_${info.id.take(8)}.json"
+                    else -> ensureAccountExtension(extractUrlBasename(info.url) ?: "akun_import.json")
+                }
             }
             return RemoteCsvInspectResult(
                 isFolder = false,
@@ -576,7 +642,7 @@ object CsvLinkImporter {
                     continue
                 }
                 if (embRes.ok && embRes.text.isNotEmpty()) {
-                    val parsed = parseEmbeddedFolderHtml(embRes.text)
+                    val parsed = parseEmbeddedFolderHtml(embRes.text, target)
                     if (parsed.items.isNotEmpty()) {
                         return RemoteCsvInspectResult(
                             isFolder = true,
@@ -599,7 +665,7 @@ object CsvLinkImporter {
                     continue
                 }
                 if (fullRes.ok && fullRes.text.isNotEmpty()) {
-                    val parsedFull = parseFullFolderFallbackHtml(fullRes.text)
+                    val parsedFull = parseFullFolderFallbackHtml(fullRes.text, target)
                     if (parsedFull.items.isNotEmpty()) {
                         return RemoteCsvInspectResult(
                             isFolder = true,
@@ -650,10 +716,17 @@ object CsvLinkImporter {
         }.getOrNull()
     }
 
-    fun downloadCsvItem(
+    fun downloadAccountItem(
         item: RemoteCsvItem,
         cookieHeader: String = "",
         authMode: CsvLinkAuthMode = CsvLinkAuthMode.AUTO
+    ): DownloadedCsvFile = downloadCsvItem(item, cookieHeader, authMode, RemoteLinkTarget.ACCOUNT)
+
+    fun downloadCsvItem(
+        item: RemoteCsvItem,
+        cookieHeader: String = "",
+        authMode: CsvLinkAuthMode = CsvLinkAuthMode.AUTO,
+        target: RemoteLinkTarget = RemoteLinkTarget.CSV
     ): DownloadedCsvFile {
         val rk = if (item.resourceKey.isNotBlank()) "&resourcekey=${urlEncode(item.resourceKey)}" else ""
         val candidateUrls = when (item.kind) {
@@ -701,14 +774,19 @@ object CsvLinkImporter {
                         throw IllegalStateException("File kosong.")
                     }
 
-                    var resolvedName = item.displayName.ifBlank { item.name }.ifBlank { "import.csv" }
+                    var resolvedName = item.displayName.ifBlank { item.name }.ifBlank {
+                        if (target == RemoteLinkTarget.ACCOUNT) "akun.json" else "import.csv"
+                    }
                     if (item.nameFromUrlFallback) {
                         val cdName = parseContentDispositionFilename(res.contentDisposition)
                         val urlName = extractUrlBasename(res.finalUrl)
                         if (!cdName.isNullOrBlank()) resolvedName = cdName
                         else if (!urlName.isNullOrBlank()) resolvedName = urlName
                     }
-                    resolvedName = ensureCsvExtension(resolvedName, item.kind == RemoteCsvKind.SHEET)
+                    resolvedName = when (target) {
+                        RemoteLinkTarget.CSV -> ensureCsvExtension(resolvedName, item.kind == RemoteCsvKind.SHEET)
+                        RemoteLinkTarget.ACCOUNT -> ensureAccountExtension(resolvedName)
+                    }
                     return DownloadedCsvFile(
                         fileName = resolvedName,
                         text = res.text.removePrefix("\uFEFF")
@@ -728,7 +806,13 @@ object CsvLinkImporter {
             throw IllegalStateException("File tidak ditemukan (HTTP 404).")
         }
         if (sawUnexpectedHtml) {
-            throw IllegalStateException("Link mengembalikan halaman web (HTML), bukan file CSV mentah.")
+            throw IllegalStateException(
+                if (target == RemoteLinkTarget.ACCOUNT) {
+                    "Link mengembalikan halaman web (HTML), bukan file JSON backup akun."
+                } else {
+                    "Link mengembalikan halaman web (HTML), bukan file CSV mentah."
+                }
+            )
         }
         throw IllegalStateException(lastError?.message ?: "Gagal mengunduh file (HTTP ${if (lastStatus > 0) lastStatus else "ERR"}).")
     }
