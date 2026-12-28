@@ -81,6 +81,7 @@ contextBridge.exposeInMainWorld('gformApi', {
   moveOverlayBy: (dx, dy) => ipcRenderer.invoke('overlay:move-by', dx, dy),
   openMainWindow: () => ipcRenderer.invoke('app:show-main'),
   minimizeMainWindow: () => ipcRenderer.invoke('app:minimize-main'),
+  openDataDir: () => ipcRenderer.invoke('app:open-data-dir'),
   exitApp: () => ipcRenderer.invoke('app:exit'),
   copyText: (text) => ipcRenderer.invoke('app:copy-text', text),
   readClipboard: () => ipcRenderer.invoke('app:read-clipboard')

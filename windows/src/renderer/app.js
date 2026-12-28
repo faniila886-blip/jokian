@@ -20,17 +20,29 @@
     if (p === 'darwin') return 'MACOS';
     return 'WINDOWS';
   }
-  function updateBrandBadge(rawPlatform, rawLabel, rawVersion) {
+  function updateBrandBadge(rawPlatform, rawLabel, rawVersion, portableInfo) {
     const pill = $('brandPlatformPill');
     if (!pill) return;
     const osLabel = rawLabel || resolvePlatformLabel(rawPlatform);
     const ver = String(rawVersion || cachedAppVersion || '').trim();
     if (ver) cachedAppVersion = ver;
-    pill.textContent = ver ? `${osLabel} v${ver}` : osLabel;
+    if (portableInfo && portableInfo.isPortable && portableInfo.instanceLabel) {
+      const shortName = portableInfo.instanceLabel.length > 18
+        ? `${portableInfo.instanceLabel.slice(0, 17)}…`
+        : portableInfo.instanceLabel;
+      pill.textContent = `PORTABLE • ${shortName}`;
+      pill.title = `Clone Portable: ${portableInfo.instanceLabel}\nData: ${portableInfo.dataDir || '-'}\nKlik untuk buka folder data`;
+    } else {
+      pill.textContent = ver ? `${osLabel} v${ver}` : osLabel;
+      pill.title = portableInfo?.dataDir
+        ? `Folder Data: ${portableInfo.dataDir}\nKlik untuk buka folder data`
+        : 'Klik untuk buka folder data';
+    }
+    pill.style.cursor = 'pointer';
   }
-  updateBrandBadge(api?.platform, '', '');
+  updateBrandBadge(api?.platform, '', '', null);
   if (api && typeof api.getAppVersion === 'function') {
-    api.getAppVersion().then((ver) => updateBrandBadge(api?.platform, '', ver)).catch(() => {});
+    api.getAppVersion().then((ver) => updateBrandBadge(api?.platform, '', ver, state?.portableInfo)).catch(() => {});
   }
 
   function h(tag, attrs, ...children) {
@@ -1247,7 +1259,7 @@
 
     document.body.classList.toggle('light', !settings.isDarkTheme);
     $('themeToggleBtn').textContent = settings.isDarkTheme ? '☀' : '☾';
-    updateBrandBadge(state.platform, state.platformLabel, state.appVersion);
+    updateBrandBadge(state.platform, state.platformLabel, state.appVersion, state.portableInfo);
 
     // Auto-mount WA Web immediately if WA Web source is active or user logged in before
     if (!waWebMounted && (settings.waLinkSourceMode !== 'CLIPBOARD' || settings.waWebWasLoggedIn)) {
@@ -1799,6 +1811,13 @@
   $('copyWaBtn').addEventListener('click', async () => {
     await api.copyText('085155369470');
     showToast('Nomor WA 085155369470 disalin');
+  });
+  $('brandPlatformPill').addEventListener('click', async () => {
+    if (!api || typeof api.openDataDir !== 'function') return;
+    const res = await api.openDataDir();
+    if (!res || !res.ok) {
+      showToast(res?.error || 'Gagal membuka folder data.');
+    }
   });
 
   $('toggleOverlayTopBtn').addEventListener('click', () => api.toggleOverlay());

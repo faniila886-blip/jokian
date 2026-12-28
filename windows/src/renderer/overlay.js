@@ -98,7 +98,11 @@
     win.className = `hud-win ${mood === 'IDLE' && settings.spamMode ? 'spam' : mood.toLowerCase()}`;
     const badge = mood === 'HAPPY' ? ' • SUKSES' : mood === 'SAD' ? ' • GAGAL' : mood === 'RUNNING' ? ' • RUN' : mood === 'WATCHING' ? ' • PANTAU' : '';
     const titleEl = $('tbTitle');
-    titleEl.textContent = `GForm Joki • ${enabled.length}P • ${csvDatasets.length} CSV${badge}`;
+    const pInfo = state.portableInfo;
+    const clonePrefix = pInfo && pInfo.isPortable && pInfo.instanceLabel
+      ? `[${pInfo.instanceLabel.length > 12 ? `${pInfo.instanceLabel.slice(0, 11)}…` : pInfo.instanceLabel}] `
+      : '';
+    titleEl.textContent = `${clonePrefix}GForm Joki • ${enabled.length}P • ${csvDatasets.length} CSV${badge}`;
     titleEl.style.color = mood === 'HAPPY' ? 'var(--emerald)' : mood === 'SAD' ? 'var(--red)' : 'var(--text)';
     $('tbDot').style.background = mood === 'RUNNING' ? 'var(--amber)' : mood === 'WATCHING' || mood === 'HAPPY' ? 'var(--emerald)' : 'var(--red)';
 

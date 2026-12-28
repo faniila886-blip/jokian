@@ -82,7 +82,7 @@ jobs:
           body: |
             Build otomatis **GForm Joki Windows** by Rich (WA: 085155369470).
             - **Setup (`*-Setup-*.exe`)**: Installer standar Windows (membuat shortcut Desktop & Start Menu).
-            - **Portable (`*-Portable-*.exe`)**: Langsung dijalankan tanpa instalasi.
+            - **Portable (`*-Portable-*.exe`)**: Benar-benar portable & bisa di-clone (data otomatis disimpan di folder `<NamaExe>-data\` per file/folder sehingga banyak instance bisa berjalan bersamaan tanpa data tercampur).
           files: dist/*.exe
           draft: false
           prerelease: false

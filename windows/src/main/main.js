@@ -13,8 +13,11 @@ const {
   clipboard,
   nativeImage,
   screen,
-  session
+  session,
+  shell
 } = require('electron');
+
+const { resolveRuntimeEnvironment, applyPortableEnvironment } = require('./portableEnv');
 
 const { LocalStore, DEFAULT_DESKTOP_UA, hasSapisidAuth } = require('./store');
 const { AutomationCoordinator } = require('./coordinator');
@@ -47,6 +50,16 @@ if (process.platform === 'linux') {
       // ignore
     }
   }
+}
+
+// Resolve & isolate per-clone portable directories BEFORE single-instance lock and app ready
+const runtimeEnv = resolveRuntimeEnvironment({ app });
+applyPortableEnvironment(app, runtimeEnv);
+
+function getInstanceTag() {
+  return runtimeEnv.isPortable && runtimeEnv.instanceLabel
+    ? ` [${runtimeEnv.instanceLabel}]`
+    : '';
 }
 
 const WA_WEB_PARTITION = 'persist:wa_web_session';
@@ -98,7 +111,7 @@ function updateTrayTooltip(snapshot) {
       ? 'PANTAU WA AKTIF'
       : 'STANDBY';
   const wa = snapshot.isWaWebConnected ? 'WA Web ON' : 'WA Web OFF';
-  tray.setToolTip(`GForm Joki by Rich • ${status} • ${wa}`);
+  tray.setToolTip(`GForm Joki${getInstanceTag()} by Rich • ${status} • ${wa}`);
 }
 
 const pendingWaReportRequests = new Map();
@@ -156,9 +169,10 @@ function createTray() {
   try {
     const trayImg = appIcon && !appIcon.isEmpty() ? appIcon.resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
     tray = new Tray(trayImg);
-    tray.setToolTip('GForm Joki by Rich (WA: 085155369470)');
+    tray.setToolTip(`GForm Joki${getInstanceTag()} by Rich (WA: 085155369470)`);
     const ctxMenu = Menu.buildFromTemplate([
-      { label: 'Buka Dashboard GForm Joki', click: () => showMainWindow() },
+      { label: `Buka Dashboard GForm Joki${getInstanceTag()}`, click: () => showMainWindow() },
+      { label: 'Buka Folder Data', click: () => shell.openPath(runtimeEnv.userDataDir) },
       { label: 'Toggle Popup ImGui HUD', click: () => toggleOverlayWindow() },
       { type: 'separator' },
       { label: 'Mulai Watcher', click: () => coordinator?.startWatcher() },
@@ -183,7 +197,7 @@ function createMainWindow() {
     height: 820,
     minWidth: 960,
     minHeight: 640,
-    title: 'GForm Joki — by Rich (WA: 085155369470)',
+    title: `GForm Joki${getInstanceTag()} — by Rich (WA: 085155369470)`,
     icon: appIcon,
     backgroundColor: '#0B0E14',
     show: false,
@@ -251,8 +265,14 @@ function createMainWindow() {
   });
 
   mainWindow.once('ready-to-show', () => {
+    mainWindow.setTitle(`GForm Joki${getInstanceTag()} — by Rich (WA: 085155369470)`);
     mainWindow.show();
     if (coordinator) broadcastState(coordinator.getSnapshot());
+  });
+
+  mainWindow.on('page-title-updated', (ev) => {
+    ev.preventDefault();
+    mainWindow.setTitle(`GForm Joki${getInstanceTag()} — by Rich (WA: 085155369470)`);
   });
 
   mainWindow.on('minimize', (ev) => {
@@ -956,6 +976,14 @@ function registerIpcHandlers() {
 
   ipcMain.handle('app:show-main', () => { showMainWindow(); return { ok: true }; });
   ipcMain.handle('app:minimize-main', () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize(); return { ok: true }; });
+  ipcMain.handle('app:open-data-dir', async () => {
+    try {
+      const errMsg = await shell.openPath(runtimeEnv.userDataDir);
+      return { ok: !errMsg, path: runtimeEnv.userDataDir, error: errMsg || '' };
+    } catch (err) {
+      return { ok: false, path: runtimeEnv.userDataDir, error: String(err?.message || err) };
+    }
+  });
   ipcMain.handle('app:exit', () => { quitApplication(); return { ok: true }; });
   ipcMain.handle('app:copy-text', (_ev, text) => { clipboard.writeText(String(text || '')); return { ok: true }; });
   ipcMain.handle('app:read-clipboard', () => {
@@ -968,9 +996,17 @@ if (gotLock) {
 
   app.whenReady().then(() => {
     appIcon = loadAppIcon();
-    store = new LocalStore(app.getPath('userData'));
-    coordinator = new AutomationCoordinator(store, broadcastState, triggerWaWebScan, app.getVersion());
+    store = new LocalStore(runtimeEnv.userDataDir);
+    coordinator = new AutomationCoordinator(store, broadcastState, triggerWaWebScan, app.getVersion(), runtimeEnv);
     coordinator.setWaReportSender(sendWaWebReport);
+    if (runtimeEnv.isPortable) {
+      coordinator.appendLog(
+        runtimeEnv.fallbackWarning ? 'WARN' : 'OK',
+        runtimeEnv.fallbackWarning
+          ? runtimeEnv.fallbackWarning
+          : `Mode PORTABLE AKTIF [${runtimeEnv.instanceLabel}] • Data terisolasi: ${runtimeEnv.userDataDir}`
+      );
+    }
     registerIpcHandlers();
     createTray();
     createMainWindow();

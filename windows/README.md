@@ -38,6 +38,14 @@ chmod +x GForm-Joki-Linux-*-arm64.AppImage
 
 > **Catatan Wayland / GNOME:** Jika ikon System Tray tidak tampil di GNOME bawaan (seperti Fedora Workstation), aplikasi tetap berjalan normal tanpa menyembunyikan jendela saat di-minimize atau di-close. Anda bisa memasang ekstensi *AppIndicator* bila ingin fitur minimize ke tray.
 
+## Mode Portable & Multi-Clone (Windows `.exe` / Linux `.AppImage`)
+Versi **Portable `.exe`** dan **`.AppImage`** kini benar-benar portable dan dapat dijalankan banyak instance sekaligus di satu PC tanpa data tercampur:
+- **Clone dalam satu folder:** Salin lalu ubah nama file, mis. `Bot-1.exe` dan `Bot-2.exe`. Data masing-masing otomatis disimpan terpisah di `Bot-1-data/` dan `Bot-2-data/`.
+- **Clone di folder berbeda:** Salin file ke folder terpisah (meski nama file sama), mis. `C:\Bots\A\GForm-Joki-Portable.exe` dan `C:\Bots\B\GForm-Joki-Portable.exe`. Semua akun Google, cookies, WA Web, CSV, pengaturan, dan log tetap terisolasi di foldernya masing-masing.
+- **Pindah PC / Flashdisk:** Cukup salin file `.exe`/`.AppImage` beserta folder `<NamaFile>-data/`.
+- **Override manual (opsional):** Jalankan dengan flag `--data-dir="D:\DataBot1"` atau environment variable `GFORM_DATA_DIR`.
+- **Klik badge `PORTABLE` di pojok kiri atas** untuk langsung membuka folder data clone yang sedang berjalan.
+
 ## Cara Build Otomatis di GitHub Actions
 
 ### Opsi 1 — Dari Repository ini langsung (Release Gabungan Android + Windows + Linux)

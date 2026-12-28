@@ -28,10 +28,11 @@ function formatTimeMs() {
 }
 
 class AutomationCoordinator {
-  constructor(store, onBroadcast, onTriggerWaWebScan, appVersion = '') {
+  constructor(store, onBroadcast, onTriggerWaWebScan, appVersion = '', runtimeEnv = null) {
     this.store = store;
     this.onBroadcast = onBroadcast;
     this.onTriggerWaWebScan = onTriggerWaWebScan;
+    this.runtimeEnv = runtimeEnv || null;
     this.appVersion = String(appVersion || '').trim();
     if (!this.appVersion) {
       try {
@@ -144,6 +145,12 @@ class AutomationCoordinator {
       platform: process.platform,
       platformLabel: process.platform === 'linux' ? 'LINUX' : process.platform === 'darwin' ? 'MACOS' : 'WINDOWS',
       appVersion: this.appVersion,
+      portableInfo: this.runtimeEnv ? {
+        isPortable: Boolean(this.runtimeEnv.isPortable),
+        mode: this.runtimeEnv.mode || 'installed',
+        instanceLabel: this.runtimeEnv.instanceLabel || '',
+        dataDir: this.runtimeEnv.userDataDir || ''
+      } : { isPortable: false, mode: 'installed', instanceLabel: '', dataDir: this.store?.dir || '' },
       githubRunnerState: this.githubRunnerState,
       githubStatusDetail: this.githubStatusDetail,
       githubRunId: this.githubRunId
