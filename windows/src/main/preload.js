@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('gformApi', {
   platform: process.platform,
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
+  getAppIconDataUrl: () => ipcRenderer.invoke('app:get-icon-data-url'),
   getState: () => ipcRenderer.invoke('app:get-state'),
   getWaWebPreloadUrl: () => ipcRenderer.invoke('app:get-wa-web-preload-url'),
   onState: (cb) => {

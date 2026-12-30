@@ -86,6 +86,8 @@
     bubble.className = `bubble ${isExpanded ? 'hidden' : ''} ${mood.toLowerCase()}`;
     const showEmoji = mood === 'HAPPY' || mood === 'SAD';
     const showRing = mood === 'WATCHING' || mood === 'RUNNING';
+    const bubbleIcon = $('bubbleIcon');
+    if (bubbleIcon) bubbleIcon.classList.toggle('hidden', showEmoji);
     $('bubbleRing').classList.toggle('hidden', !showRing);
     $('bubbleDot').classList.toggle('hidden', showEmoji);
     const emoji = $('bubbleEmoji');
@@ -368,6 +370,33 @@
       render();
     });
   });
+
+  function ensureAppIcons() {
+    const iconEls = [$('tbIcon'), $('bubbleIcon')].filter(Boolean);
+    if (iconEls.length === 0 || typeof api.getAppIconDataUrl !== 'function') return;
+    let fallbackRequested = false;
+    const applyFallback = () => {
+      if (fallbackRequested) return;
+      fallbackRequested = true;
+      api.getAppIconDataUrl()
+        .then((dataUrl) => {
+          if (dataUrl && typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+            iconEls.forEach((el) => {
+              el.src = dataUrl;
+            });
+          }
+        })
+        .catch(() => { /* ignore */ });
+    };
+    iconEls.forEach((el) => {
+      el.addEventListener('error', applyFallback, { once: true });
+      if (el.complete && el.naturalWidth === 0) applyFallback();
+    });
+    // Proactively verify/swap via main-process icon (guarantees rendering inside portable asar)
+    applyFallback();
+  }
+
+  ensureAppIcons();
 
   api.onState((snap) => {
     state = snap;

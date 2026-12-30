@@ -18,6 +18,7 @@ const {
 } = require('electron');
 
 const { resolveRuntimeEnvironment, applyPortableEnvironment } = require('./portableEnv');
+const { loadAppIcon, buildTrayIcon } = require('./appIcon');
 
 const { LocalStore, DEFAULT_DESKTOP_UA, hasSapisidAuth } = require('./store');
 const { AutomationCoordinator } = require('./coordinator');
@@ -77,21 +78,9 @@ let overlayWindow = null;
 let tray = null;
 let waWebContents = null;
 let appIcon = null;
+let appIconDataUrl = '';
+let appIconMeta = null;
 let isQuitting = false;
-
-function loadAppIcon() {
-  const candidates = [
-    path.join(__dirname, '..', 'assets', 'icon.png'),
-    path.join(__dirname, '..', '..', 'build', 'icon.png')
-  ];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) {
-      const img = nativeImage.createFromPath(p);
-      if (img && !img.isEmpty()) return img;
-    }
-  }
-  return nativeImage.createEmpty();
-}
 
 function broadcastState(snapshot) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -167,7 +156,9 @@ function showMainWindow() {
 function createTray() {
   if (tray) return;
   try {
-    const trayImg = appIcon && !appIcon.isEmpty() ? appIcon.resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
+    const trayImg = appIcon && !appIcon.isEmpty()
+      ? buildTrayIcon(appIcon, process.platform)
+      : nativeImage.createEmpty();
     tray = new Tray(trayImg);
     tray.setToolTip(`GForm Joki${getInstanceTag()} by Rich (WA: 085155369470)`);
     const ctxMenu = Menu.buildFromTemplate([
@@ -320,6 +311,8 @@ function createOverlayWindow() {
     height,
     x,
     y,
+    title: `GForm Joki${getInstanceTag()} ImGui HUD`,
+    icon: appIcon && !appIcon.isEmpty() ? appIcon : undefined,
     frame: false,
     transparent: true,
     resizable: false,
@@ -329,6 +322,7 @@ function createOverlayWindow() {
     alwaysOnTop: true,
     hasShadow: false,
     backgroundColor: '#00000000',
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -336,6 +330,14 @@ function createOverlayWindow() {
       backgroundThrottling: false
     }
   });
+
+  if (appIcon && !appIcon.isEmpty() && typeof overlayWindow.setIcon === 'function') {
+    try {
+      overlayWindow.setIcon(appIcon);
+    } catch {
+      // ignore
+    }
+  }
 
   try {
     overlayWindow.setAlwaysOnTop(true, 'screen-saver');
@@ -345,12 +347,19 @@ function createOverlayWindow() {
   }
   overlayWindow.webContents.setBackgroundThrottling(false);
 
-  overlayWindow.once('ready-to-show', () => {
+  let revealed = false;
+  const revealOverlay = () => {
+    if (revealed || !overlayWindow || overlayWindow.isDestroyed()) return;
+    revealed = true;
     overlayWindow.showInactive();
     if (coordinator) {
       coordinator.setOverlayRunning(true);
       overlayWindow.webContents.send('app:state', coordinator.getSnapshot());
     }
+  };
+  overlayWindow.once('ready-to-show', revealOverlay);
+  overlayWindow.webContents.once('did-finish-load', () => {
+    setTimeout(revealOverlay, 80);
   });
 
   overlayWindow.on('closed', () => {
@@ -419,6 +428,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('app:get-state', () => coordinator.getSnapshot());
+  ipcMain.handle('app:get-icon-data-url', () => appIconDataUrl);
   ipcMain.handle('app:get-wa-web-preload-url', () => {
     return pathToFileURL(path.join(__dirname, 'waWebPreload.js')).toString();
   });
@@ -995,10 +1005,19 @@ if (gotLock) {
   app.on('second-instance', () => showMainWindow());
 
   app.whenReady().then(() => {
-    appIcon = loadAppIcon();
+    appIconMeta = loadAppIcon({
+      nativeImage,
+      mainDir: __dirname,
+      resourcesPath: process.resourcesPath || ''
+    });
+    appIcon = appIconMeta.image;
+    appIconDataUrl = appIconMeta.dataUrl;
     store = new LocalStore(runtimeEnv.userDataDir);
     coordinator = new AutomationCoordinator(store, broadcastState, triggerWaWebScan, app.getVersion(), runtimeEnv);
     coordinator.setWaReportSender(sendWaWebReport);
+    if (appIconMeta.usedFallback) {
+      coordinator.appendLog('WARN', 'Icon utama tidak ditemukan di paket aplikasi, menggunakan icon cadangan bawaan.');
+    }
     if (runtimeEnv.isPortable) {
       coordinator.appendLog(
         runtimeEnv.fallbackWarning ? 'WARN' : 'OK',
