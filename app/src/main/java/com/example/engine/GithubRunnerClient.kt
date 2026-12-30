@@ -104,7 +104,7 @@ class GithubRunnerClient(
                 relayUrl = relayUrl,
                 relaySecret = relaySecret,
                 hasRelay = hasRelay,
-                error = "Lengkapi Owner, Nama Repo Private, dan Token (PAT) GitHub terlebih dahulu."
+                error = "Lengkapi Owner, Nama Repo, dan Token (PAT) GitHub terlebih dahulu."
             )
         }
         if (!repoSafeRegex.matches(owner) || !repoSafeRegex.matches(repo)) {
@@ -176,12 +176,17 @@ class GithubRunnerClient(
         }
     }
 
-    private fun ensurePrivateRepo(cfg: GithubRunnerConfig): JSONObject {
+    @Volatile
+    private var lastRepoIsPublic: Boolean = false
+
+    private fun ensureRepoAccess(cfg: GithubRunnerConfig): Pair<JSONObject, Boolean> {
         val info = fetchRepoInfo(cfg)
-        if (!info.optBoolean("private", false)) {
-            throw IllegalStateException("DITOLAK: Repo GitHub wajib PRIVATE agar cookie Google & data CSV aman.")
+        val isPrivate = info.optBoolean("private", false)
+        lastRepoIsPublic = !isPrivate
+        if (!isPrivate && !cfg.hasRelay) {
+            throw IllegalStateException("DITOLAK: Repo PUBLIC wajib mengaktifkan Real-Time Relay (Relay URL & Relay Secret) agar cookie Google & data CSV tidak pernah masuk ke GitHub.")
         }
-        return info
+        return info to isPrivate
     }
 
     private fun getJsonFileInternal(cfg: GithubRunnerConfig, filePath: String, etag: String = ""): GithubPollResult {
@@ -271,7 +276,8 @@ class GithubRunnerClient(
             return@withContext GithubTestResult(ok = false, isPrivate = false, message = cfg.error)
         }
         try {
-            val repoInfo = ensurePrivateRepo(cfg)
+            val (repoInfo, isPrivate) = ensureRepoAccess(cfg)
+            val repoTag = if (isPrivate) "PRIVATE" else "PUBLIC • Relay-Only"
             val wfPath = ".github/workflows/${cfg.workflowFile}"
             val wfReq = Request.Builder()
                 .url("${contentUrl(cfg, wfPath)}?ref=${encodeRef(cfg.branch)}")
@@ -282,8 +288,8 @@ class GithubRunnerClient(
             if (!wfOk) {
                 return@withContext GithubTestResult(
                     ok = false,
-                    isPrivate = true,
-                    message = "Repo PRIVATE terhubung, tetapi workflow \"$wfPath\" tidak ditemukan di branch \"${cfg.branch}\"."
+                    isPrivate = isPrivate,
+                    message = "Repo $repoTag terhubung, tetapi workflow \"$wfPath\" tidak ditemukan di branch \"${cfg.branch}\"."
                 )
             }
             val scriptReq = Request.Builder()
@@ -295,7 +301,7 @@ class GithubRunnerClient(
             if (!scriptOk) {
                 return@withContext GithubTestResult(
                     ok = false,
-                    isPrivate = true,
+                    isPrivate = isPrivate,
                     message = "Workflow ditemukan, tetapi file \"runner/cloudRunner.js\" belum diupload ke branch \"${cfg.branch}\"."
                 )
             }
@@ -305,17 +311,24 @@ class GithubRunnerClient(
                 if (!health.first) {
                     return@withContext GithubTestResult(
                         ok = false,
-                        isPrivate = true,
-                        message = "Repo PRIVATE OK, tetapi Real-Time Relay gagal: ${health.second}"
+                        isPrivate = isPrivate,
+                        message = "Repo $repoTag OK, tetapi Real-Time Relay gagal: ${health.second}"
                     )
                 }
-                relayNote = "Real-Time Relay OK"
+                if (!isPrivate && !health.third) {
+                    return@withContext GithubTestResult(
+                        ok = false,
+                        isPrivate = false,
+                        message = "Repo PUBLIC butuh Cloudflare Worker terbaru (deploy ulang cloudflare-relay/worker.js agar sesi tidak ditulis ke GitHub)."
+                    )
+                }
+                relayNote = if (health.third) "Real-Time Relay OK (Sesi Aman)" else "Real-Time Relay OK"
             }
             val fullName = repoInfo.optString("full_name", "${cfg.owner}/${cfg.repo}")
             GithubTestResult(
                 ok = true,
-                isPrivate = true,
-                message = "Terhubung! Repo $fullName (PRIVATE) & workflow siap ($relayNote)."
+                isPrivate = isPrivate,
+                message = "Terhubung! Repo $fullName ($repoTag) & workflow siap ($relayNote)."
             )
         } catch (t: Throwable) {
             GithubTestResult(
@@ -336,7 +349,7 @@ class GithubRunnerClient(
         return URLEncoder.encode(value, "UTF-8").replace("+", "%20")
     }
 
-    private fun testRelayHealth(cfg: GithubRunnerConfig): Pair<Boolean, String> {
+    private fun testRelayHealth(cfg: GithubRunnerConfig): Triple<Boolean, String, Boolean> {
         return runCatching {
             val req = Request.Builder()
                 .url("${cfg.relayUrl}/health")
@@ -345,13 +358,17 @@ class GithubRunnerClient(
                 .build()
             client.newCall(req).execute().use { res ->
                 when (res.code) {
-                    401 -> false to "RELAY_SECRET tidak cocok (HTTP 401)."
-                    in 200..299 -> true to "Relay aktif"
-                    else -> false to "HTTP ${res.code}"
+                    401 -> Triple(false, "RELAY_SECRET tidak cocok (HTTP 401).", false)
+                    in 200..299 -> {
+                        val json = runCatching { JSONObject(res.body?.string().orEmpty().ifBlank { "{}" }) }.getOrNull()
+                        val supportsSession = json?.optBoolean("sessionRelay", false) == true
+                        Triple(true, "Relay aktif", supportsSession)
+                    }
+                    else -> Triple(false, "HTTP ${res.code}", false)
                 }
             }
         }.getOrElse { err ->
-            false to (err.message ?: "Relay tidak terjangkau")
+            Triple(false, err.message ?: "Relay tidak terjangkau", false)
         }
     }
 
@@ -428,6 +445,23 @@ class GithubRunnerClient(
         }.getOrNull()
     }
 
+    private fun uploadRelaySession(cfg: GithubRunnerConfig, sessionId: String, sessionObj: JSONObject) {
+        val req = Request.Builder()
+            .url("${cfg.relayUrl}/session?sessionId=${encodeQuery(sessionId)}")
+            .withRelayHeaders(cfg)
+            .post(sessionObj.toString().toRequestBody(jsonMediaType))
+            .build()
+        client.newCall(req).execute().use { res ->
+            if (res.isSuccessful) return
+            when (res.code) {
+                401 -> throw IllegalStateException("RELAY_SECRET tidak cocok dengan Cloudflare Worker (HTTP 401).")
+                404 -> throw IllegalStateException("Endpoint /session belum ada di Cloudflare Worker. Deploy ulang cloudflare-relay/worker.js terbaru.")
+                413 -> throw IllegalStateException("Ukuran data sesi melebihi batas 2 MB di Relay.")
+                else -> throw IllegalStateException("Gagal mengirim data sesi ke Relay (HTTP ${res.code}).")
+            }
+        }
+    }
+
     private fun clearRelaySession(cfg: GithubRunnerConfig, sessionId: String) {
         if (!cfg.hasRelay || sessionId.isBlank()) return
         runCatching {
@@ -481,7 +515,7 @@ class GithubRunnerClient(
     ): GithubDispatchResult = withContext(Dispatchers.IO) {
         val cfg = normalizeConfig(settings)
         if (!cfg.ok) throw IllegalStateException(cfg.error)
-        ensurePrivateRepo(cfg)
+        val (_, isPrivate) = ensureRepoAccess(cfg)
 
         val assignmentsArr = JSONArray()
         for (a in assignments) {
@@ -535,18 +569,24 @@ class GithubRunnerClient(
             put("assignments", assignmentsArr)
         }
 
-        putJsonFileInternal(
-            cfg,
-            "runner/command.json",
-            JSONObject().apply {
-                put("sessionId", sessionId)
-                put("action", "WAIT")
-                put("url", "")
-                put("updatedAt", System.currentTimeMillis())
-            },
-            "chore: arm runner command"
-        )
-        putJsonFileInternal(cfg, "runner/session.json", sessionObj, "chore: upload runner session")
+        var uploadedToGitHub = false
+        if (cfg.hasRelay) {
+            uploadRelaySession(cfg, sessionId, sessionObj)
+        } else {
+            putJsonFileInternal(
+                cfg,
+                "runner/command.json",
+                JSONObject().apply {
+                    put("sessionId", sessionId)
+                    put("action", "WAIT")
+                    put("url", "")
+                    put("updatedAt", System.currentTimeMillis())
+                },
+                "chore: arm runner command"
+            )
+            putJsonFileInternal(cfg, "runner/session.json", sessionObj, "chore: upload runner session")
+            uploadedToGitHub = true
+        }
 
         val dispatchTime = System.currentTimeMillis()
         val dispatchUrl = "https://api.github.com/repos/${cfg.owner}/${cfg.repo}/actions/workflows/${encodeRef(cfg.workflowFile)}/dispatches"
@@ -568,7 +608,8 @@ class GithubRunnerClient(
 
         client.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
-                wipeSessionSafe(cfg, sessionId, "dispatch_failed")
+                if (cfg.hasRelay) clearRelaySession(cfg, sessionId)
+                if (uploadedToGitHub && isPrivate) wipeSessionSafe(cfg, sessionId, "dispatch_failed")
                 if (res.code == 403 || res.code == 404) {
                     throw IllegalStateException("Gagal memicu workflow (HTTP ${res.code}). Pastikan PAT punya izin Actions: Read & Write.")
                 }
@@ -589,15 +630,21 @@ class GithubRunnerClient(
         val cfg = normalizeConfig(settings)
         if (!cfg.ok) throw IllegalStateException(cfg.error)
         if (cfg.hasRelay) {
-            val relayRes = sendRelaySignal(
-                settings = settings,
-                sessionId = sessionId,
-                action = "FIRE",
-                url = url,
-                source = source
-            )
-            if (relayRes.first) {
-                return@withContext GithubFireResult(via = "RELAY", delivered = relayRes.second)
+            repeat(3) { attempt ->
+                val relayRes = sendRelaySignal(
+                    settings = settings,
+                    sessionId = sessionId,
+                    action = "FIRE",
+                    url = url,
+                    source = source
+                )
+                if (relayRes.first) {
+                    return@withContext GithubFireResult(via = "RELAY", delivered = relayRes.second)
+                }
+                if (attempt < 2) delay(180L)
+            }
+            if (lastRepoIsPublic) {
+                throw IllegalStateException("Gagal mengirim sinyal FIRE ke Real-Time Relay pada repo PUBLIC (tidak ditulis ke GitHub demi privasi).")
             }
         }
         putJsonFileInternal(
@@ -689,23 +736,24 @@ class GithubRunnerClient(
 
         if (cfg.hasRelay && sessionId.isNotBlank()) {
             sendRelaySignal(settings = settings, sessionId = sessionId, action = "STOP", reason = reason)
+            clearRelaySession(cfg, sessionId)
+        } else {
+            runCatching {
+                putJsonFileInternal(
+                    cfg,
+                    "runner/command.json",
+                    JSONObject().apply {
+                        put("sessionId", sessionId)
+                        put("action", "STOP")
+                        put("url", "")
+                        put("reason", reason)
+                        put("updatedAt", System.currentTimeMillis())
+                    },
+                    "chore: stop runner command"
+                )
+            }
+            wipeSessionSafe(cfg, sessionId, reason)
         }
-        runCatching {
-            putJsonFileInternal(
-                cfg,
-                "runner/command.json",
-                JSONObject().apply {
-                    put("sessionId", sessionId)
-                    put("action", "STOP")
-                    put("url", "")
-                    put("reason", reason)
-                    put("updatedAt", System.currentTimeMillis())
-                },
-                "chore: stop runner command"
-            )
-        }
-        wipeSessionSafe(cfg, sessionId, reason)
-        clearRelaySession(cfg, sessionId)
         if (runId.isNotBlank()) {
             cancelRunById(cfg, runId)
         }

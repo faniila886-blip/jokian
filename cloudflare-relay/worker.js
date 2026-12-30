@@ -12,6 +12,10 @@ function timingSafeEqual(a, b) {
   return diff === 0;
 }
 
+const SESSION_CHUNK_CHARS = 32000;
+const SESSION_MAX_BYTES = 2 * 1024 * 1024;
+const SESSION_TTL_MS = 30 * 60 * 1000;
+
 function jsonResponse(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
     status,
@@ -48,6 +52,23 @@ export class RelayRoom extends DurableObject {
     }
     if (this.latestResult === null) {
       this.latestResult = (await this.ctx.storage.get("latestResult")) || null;
+    }
+  }
+
+  async deleteSessionDataOnly() {
+    const meta = await this.ctx.storage.get("sessionMeta");
+    const count = Number(meta?.chunkCount || 0);
+    const keys = ["sessionMeta"];
+    for (let i = 0; i < count; i++) {
+      keys.push(`sessionChunk_${i}`);
+    }
+    await this.ctx.storage.delete(keys);
+  }
+
+  async alarm() {
+    const meta = await this.ctx.storage.get("sessionMeta");
+    if (meta && Number(meta.expiresAt || 0) <= Date.now()) {
+      await this.deleteSessionDataOnly();
     }
   }
 
@@ -107,6 +128,90 @@ export class RelayRoom extends DurableObject {
       }
 
       return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // App uploads ephemeral session payload (cookies & CSV) directly to Relay so GitHub repo stays secret-free
+    if (url.pathname === "/session" && request.method === "POST") {
+      const rawText = await request.text().catch(() => "");
+      if (!rawText) {
+        return jsonResponse({ ok: false, error: "Body session kosong" }, 400);
+      }
+      if (rawText.length > SESSION_MAX_BYTES) {
+        return jsonResponse({ ok: false, error: "Ukuran data session melebihi batas 2 MB" }, 413);
+      }
+      let body = null;
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        return jsonResponse({ ok: false, error: "Format JSON session tidak valid" }, 400);
+      }
+      if (!body || !body.sessionId || !Array.isArray(body.assignments) || body.assignments.length === 0) {
+        return jsonResponse({ ok: false, error: "Payload session tidak valid (assignments kosong)" }, 400);
+      }
+
+      await this.deleteSessionDataOnly();
+      const serialized = JSON.stringify(body);
+      const chunkCount = Math.ceil(serialized.length / SESSION_CHUNK_CHARS);
+      const entries = {};
+      for (let i = 0; i < chunkCount; i++) {
+        entries[`sessionChunk_${i}`] = serialized.slice(i * SESSION_CHUNK_CHARS, (i + 1) * SESSION_CHUNK_CHARS);
+      }
+      const expiresAt = Date.now() + SESSION_TTL_MS;
+      entries.sessionMeta = {
+        sessionId: String(body.sessionId),
+        chunkCount,
+        bytes: serialized.length,
+        createdAt: Date.now(),
+        expiresAt
+      };
+      await this.ctx.storage.put(entries);
+      if (typeof this.ctx.storage.setAlarm === "function") {
+        await this.ctx.storage.setAlarm(expiresAt);
+      }
+      return jsonResponse({ ok: true, sessionId: String(body.sessionId), bytes: serialized.length, chunks: chunkCount });
+    }
+
+    // Runner fetches ephemeral session payload into RAM
+    if (url.pathname === "/session" && request.method === "GET") {
+      const sessionId = url.searchParams.get("sessionId") || "";
+      const meta = await this.ctx.storage.get("sessionMeta");
+      if (!meta || !meta.chunkCount) {
+        return jsonResponse({ ok: false, found: false, error: "Session tidak ditemukan atau sudah dibersihkan." }, 404);
+      }
+      if (Number(meta.expiresAt || 0) <= Date.now()) {
+        await this.deleteSessionDataOnly();
+        return jsonResponse({ ok: false, found: false, error: "Session sudah kedaluwarsa." }, 404);
+      }
+      if (sessionId && meta.sessionId !== sessionId) {
+        return jsonResponse({ ok: false, found: false, error: "Session ID tidak cocok." }, 404);
+      }
+
+      const parts = [];
+      for (let i = 0; i < Number(meta.chunkCount); i++) {
+        const part = await this.ctx.storage.get(`sessionChunk_${i}`);
+        if (typeof part !== "string") {
+          await this.deleteSessionDataOnly();
+          return jsonResponse({ ok: false, found: false, error: "Data session tidak lengkap." }, 500);
+        }
+        parts.push(part);
+      }
+      let data = null;
+      try {
+        data = JSON.parse(parts.join(""));
+      } catch {
+        await this.deleteSessionDataOnly();
+        return jsonResponse({ ok: false, found: false, error: "Data session rusak." }, 500);
+      }
+      if (url.searchParams.get("consume") === "1") {
+        await this.deleteSessionDataOnly();
+      }
+      return jsonResponse({ ok: true, found: true, data });
+    }
+
+    // Runner wipes ONLY sensitive session data immediately after loading into RAM (keeps WS/status/result alive)
+    if (url.pathname === "/session/data" && request.method === "DELETE") {
+      await this.deleteSessionDataOnly();
+      return jsonResponse({ ok: true, cleared: true });
     }
 
     // App sends instant FIRE / STOP command
@@ -299,7 +404,7 @@ export default {
     }
 
     if (url.pathname === "/health" && request.method === "GET") {
-      return jsonResponse({ ok: true, service: "gform-beta-relay", ts: Date.now() });
+      return jsonResponse({ ok: true, service: "gform-beta-relay", sessionRelay: true, ts: Date.now() });
     }
 
     let sessionId = String(url.searchParams.get("sessionId") || "").trim();

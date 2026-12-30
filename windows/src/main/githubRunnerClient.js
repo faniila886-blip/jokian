@@ -28,7 +28,7 @@ function normalizeConfig(settings = {}) {
       relaySecret,
       hasRelay,
       maxMinutes,
-      error: 'Lengkapi Owner, Nama Repo Private, dan Token (PAT) GitHub terlebih dahulu.'
+      error: 'Lengkapi Owner, Nama Repo, dan Token (PAT) GitHub terlebih dahulu.'
     };
   }
   if (!/^[a-zA-Z0-9._-]+$/.test(owner) || !/^[a-zA-Z0-9._-]+$/.test(repo)) {
@@ -84,12 +84,14 @@ class GithubRunnerClient {
     return res.json();
   }
 
-  async ensurePrivateRepo(cfg) {
+  async ensureRepoAccess(cfg) {
     const info = await this.fetchRepoInfo(cfg);
-    if (!info || info.private !== true) {
-      throw new Error('DITOLAK: Repo GitHub wajib PRIVATE agar cookie Google & data CSV aman.');
+    const isPrivate = Boolean(info && info.private === true);
+    this.lastRepoIsPublic = !isPrivate;
+    if (!isPrivate && !cfg.hasRelay) {
+      throw new Error('DITOLAK: Repo PUBLIC wajib mengaktifkan Real-Time Relay (Relay URL & Relay Secret) agar cookie Google & data CSV tidak pernah masuk ke GitHub.');
     }
-    return info;
+    return { info, isPrivate };
   }
 
   async getJsonFile(cfg, filePath, etag = '') {
@@ -155,7 +157,8 @@ class GithubRunnerClient {
     const cfg = normalizeConfig(settings);
     if (!cfg.ok) return { ok: false, message: cfg.error, isPrivate: false };
     try {
-      const repoInfo = await this.ensurePrivateRepo(cfg);
+      const { info: repoInfo, isPrivate } = await this.ensureRepoAccess(cfg);
+      const repoTag = isPrivate ? 'PRIVATE' : 'PUBLIC • Relay-Only';
       const wfPath = `.github/workflows/${cfg.workflowFile}`;
       const wfRes = await fetch(`${contentUrl(cfg, wfPath)}?ref=${encodeURIComponent(cfg.branch)}`, {
         headers: ghHeaders(cfg.token)
@@ -163,8 +166,8 @@ class GithubRunnerClient {
       if (!wfRes.ok) {
         return {
           ok: false,
-          isPrivate: true,
-          message: `Repo PRIVATE terhubung, tetapi workflow "${wfPath}" tidak ditemukan di branch "${cfg.branch}".`
+          isPrivate,
+          message: `Repo ${repoTag} terhubung, tetapi workflow "${wfPath}" tidak ditemukan di branch "${cfg.branch}".`
         };
       }
       const scriptRes = await fetch(`${contentUrl(cfg, 'runner/cloudRunner.js')}?ref=${encodeURIComponent(cfg.branch)}`, {
@@ -173,7 +176,7 @@ class GithubRunnerClient {
       if (!scriptRes.ok) {
         return {
           ok: false,
-          isPrivate: true,
+          isPrivate,
           message: `Workflow ditemukan, tetapi file "runner/cloudRunner.js" belum diupload ke branch "${cfg.branch}".`
         };
       }
@@ -183,16 +186,23 @@ class GithubRunnerClient {
         if (!health.ok) {
           return {
             ok: false,
-            isPrivate: true,
-            message: `Repo PRIVATE OK, tetapi Real-Time Relay gagal: ${health.message}`
+            isPrivate,
+            message: `Repo ${repoTag} OK, tetapi Real-Time Relay gagal: ${health.message}`
           };
         }
-        relayNote = 'Real-Time Relay OK';
+        if (!isPrivate && !health.sessionRelay) {
+          return {
+            ok: false,
+            isPrivate: false,
+            message: 'Repo PUBLIC butuh Cloudflare Worker terbaru (deploy ulang cloudflare-relay/worker.js agar sesi tidak ditulis ke GitHub).'
+          };
+        }
+        relayNote = health.sessionRelay ? 'Real-Time Relay OK (Sesi Aman)' : 'Real-Time Relay OK';
       }
       return {
         ok: true,
-        isPrivate: true,
-        message: `Terhubung! Repo ${repoInfo.full_name} (PRIVATE) & workflow siap (${relayNote}).`
+        isPrivate,
+        message: `Terhubung! Repo ${repoInfo.full_name} (${repoTag}) & workflow siap (${relayNote}).`
       };
     } catch (err) {
       return { ok: false, isPrivate: false, message: err?.message || 'Gagal terhubung ke GitHub.' };
@@ -212,11 +222,12 @@ class GithubRunnerClient {
       const res = await fetch(`${cfg.relayUrl}/health`, {
         headers: this.relayHeaders(cfg)
       });
-      if (res.status === 401) return { ok: false, message: 'RELAY_SECRET tidak cocok (HTTP 401).' };
-      if (!res.ok) return { ok: false, message: `HTTP ${res.status}` };
-      return { ok: true, message: 'Relay aktif' };
+      if (res.status === 401) return { ok: false, sessionRelay: false, message: 'RELAY_SECRET tidak cocok (HTTP 401).' };
+      if (!res.ok) return { ok: false, sessionRelay: false, message: `HTTP ${res.status}` };
+      const data = await res.json().catch(() => ({}));
+      return { ok: true, sessionRelay: Boolean(data && data.sessionRelay === true), message: 'Relay aktif' };
     } catch (err) {
-      return { ok: false, message: err?.message || 'Relay tidak terjangkau' };
+      return { ok: false, sessionRelay: false, message: err?.message || 'Relay tidak terjangkau' };
     }
   }
 
@@ -277,6 +288,19 @@ class GithubRunnerClient {
     }
   }
 
+  async uploadRelaySession(cfg, sessionId, sessionPayload) {
+    const res = await fetch(`${cfg.relayUrl}/session?sessionId=${encodeURIComponent(sessionId)}`, {
+      method: 'POST',
+      headers: this.relayHeaders(cfg, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(sessionPayload)
+    });
+    if (res.ok) return;
+    if (res.status === 401) throw new Error('RELAY_SECRET tidak cocok dengan Cloudflare Worker (HTTP 401).');
+    if (res.status === 404) throw new Error('Endpoint /session belum ada di Cloudflare Worker. Deploy ulang cloudflare-relay/worker.js terbaru.');
+    if (res.status === 413) throw new Error('Ukuran data sesi melebihi batas 2 MB di Relay.');
+    throw new Error(`Gagal mengirim data sesi ke Relay (HTTP ${res.status}).`);
+  }
+
   async clearRelaySession(cfg, sessionId) {
     if (!cfg.hasRelay || !sessionId) return;
     try {
@@ -315,7 +339,7 @@ class GithubRunnerClient {
     const cfg = normalizeConfig(settings);
     if (!cfg.ok) throw new Error(cfg.error);
 
-    await this.ensurePrivateRepo(cfg);
+    const { isPrivate } = await this.ensureRepoAccess(cfg);
 
     const sessionPayload = {
       sessionId,
@@ -357,14 +381,19 @@ class GithubRunnerClient {
       }))
     };
 
-    await this.putJsonFile(cfg, 'runner/command.json', {
-      sessionId,
-      action: 'WAIT',
-      url: '',
-      updatedAt: Date.now()
-    }, 'chore: arm runner command');
-
-    await this.putJsonFile(cfg, 'runner/session.json', sessionPayload, 'chore: upload runner session');
+    let uploadedToGitHub = false;
+    if (cfg.hasRelay) {
+      await this.uploadRelaySession(cfg, sessionId, sessionPayload);
+    } else {
+      await this.putJsonFile(cfg, 'runner/command.json', {
+        sessionId,
+        action: 'WAIT',
+        url: '',
+        updatedAt: Date.now()
+      }, 'chore: arm runner command');
+      await this.putJsonFile(cfg, 'runner/session.json', sessionPayload, 'chore: upload runner session');
+      uploadedToGitHub = true;
+    }
 
     const dispatchTime = Date.now();
     const dispatchUrl = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/actions/workflows/${encodeURIComponent(cfg.workflowFile)}/dispatches`;
@@ -380,7 +409,8 @@ class GithubRunnerClient {
       })
     });
     if (!res.ok) {
-      await this.wipeSessionSafe(cfg, sessionId, 'dispatch_failed');
+      if (cfg.hasRelay) await this.clearRelaySession(cfg, sessionId);
+      if (uploadedToGitHub && isPrivate) await this.wipeSessionSafe(cfg, sessionId, 'dispatch_failed');
       if (res.status === 403 || res.status === 404) {
         throw new Error(`Gagal memicu workflow (HTTP ${res.status}). Pastikan PAT punya izin Actions: Read & Write.`);
       }
@@ -395,9 +425,15 @@ class GithubRunnerClient {
     const cfg = normalizeConfig(settings);
     if (!cfg.ok) throw new Error(cfg.error);
     if (cfg.hasRelay) {
-      const relayRes = await this.sendRelaySignal({ settings, sessionId, action: 'FIRE', url, source });
-      if (relayRes.ok) {
-        return { via: 'RELAY', delivered: relayRes.delivered };
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const relayRes = await this.sendRelaySignal({ settings, sessionId, action: 'FIRE', url, source });
+        if (relayRes.ok) {
+          return { via: 'RELAY', delivered: relayRes.delivered };
+        }
+        if (attempt < 2) await sleep(180);
+      }
+      if (this.lastRepoIsPublic) {
+        throw new Error('Gagal mengirim sinyal FIRE ke Real-Time Relay pada repo PUBLIC (tidak ditulis ke GitHub demi privasi).');
       }
     }
     await this.putJsonFile(cfg, 'runner/command.json', {
@@ -481,19 +517,19 @@ class GithubRunnerClient {
 
     if (cfg.hasRelay && sessionId) {
       await this.sendRelaySignal({ settings, sessionId, action: 'STOP', reason }).catch(() => {});
+      await this.clearRelaySession(cfg, sessionId);
+    } else {
+      await Promise.allSettled([
+        this.putJsonFile(cfg, 'runner/command.json', {
+          sessionId: sessionId || '',
+          action: 'STOP',
+          url: '',
+          reason,
+          updatedAt: Date.now()
+        }, 'chore: stop runner command'),
+        this.wipeSessionSafe(cfg, sessionId, reason)
+      ]);
     }
-
-    await Promise.allSettled([
-      this.putJsonFile(cfg, 'runner/command.json', {
-        sessionId: sessionId || '',
-        action: 'STOP',
-        url: '',
-        reason,
-        updatedAt: Date.now()
-      }, 'chore: stop runner command'),
-      this.wipeSessionSafe(cfg, sessionId, reason),
-      this.clearRelaySession(cfg, sessionId)
-    ]);
 
     if (runId) {
       await this.cancelRunById(cfg, runId);

@@ -958,7 +958,7 @@ fun HudDashboardScreen(
                                 OutlinedTextField(
                                     value = ghRepoInput,
                                     onValueChange = { ghRepoInput = it },
-                                    label = { Text("Repo Private") },
+                                    label = { Text("Nama Repo") },
                                     singleLine = true,
                                     modifier = Modifier
                                         .weight(1f)

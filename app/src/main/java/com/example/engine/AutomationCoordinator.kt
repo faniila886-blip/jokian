@@ -489,7 +489,7 @@ class AutomationCoordinator(
                         }
                     }
 
-                    if (statusJson == null && (!cfg.hasRelay || tick % 3 == 0)) {
+                    if (statusJson == null && !cfg.hasRelay) {
                         val poll = githubRunnerClient.pollStatus(settings, githubStatusEtag)
                         if (!poll.notModified && poll.data != null && poll.data.optString("sessionId", "") == sessionId) {
                             if (poll.etag.isNotBlank()) githubStatusEtag = poll.etag
@@ -947,32 +947,14 @@ class AutomationCoordinator(
                         throw IllegalStateException("Runner GitHub berhenti: $failDetail")
                     }
 
-                    if (pollTick % 2 == 0 || rSt == null) {
-                        runCatching {
-                            val fallbackPoll = githubRunnerClient.pollResult(settings, sessionId, etag)
-                            if (fallbackPoll.etag.isNotBlank()) etag = fallbackPoll.etag
-                            if (!fallbackPoll.notModified && !fallbackPoll.notFound && fallbackPoll.data != null) {
-                                cloudResult = fallbackPoll.data
-                            }
-                        }
-                        if (cloudResult != null) break
-                    }
-
                     if (runId.isNotBlank()) {
                         val runInfo = githubRunnerClient.getRunStatus(settings, runId)
                         if (runInfo != null && runInfo.first == "completed") {
-                            val finalRelay = githubRunnerClient.waitRelayResult(settings, sessionId, 0L)
+                            val finalRelay = githubRunnerClient.waitRelayResult(settings, sessionId, 1500L)
                             if (finalRelay != null) {
                                 cloudResult = finalRelay
                                 break
                             }
-                            runCatching {
-                                val finalPoll = githubRunnerClient.pollResult(settings, sessionId, "")
-                                if (!finalPoll.notModified && !finalPoll.notFound && finalPoll.data != null) {
-                                    cloudResult = finalPoll.data
-                                }
-                            }
-                            if (cloudResult != null) break
                             val reason = runInfo.second.ifBlank { "completed" }
                             throw IllegalStateException(
                                 "GitHub Actions selesai lebih awal ($reason) tanpa hasil. Cek log Actions di GitHub (Run ID: $runId)."

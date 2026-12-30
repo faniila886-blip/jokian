@@ -86,15 +86,20 @@ function contentUrl(filePath) {
   return `https://api.github.com/repos/${REPO}/contents/${clean}`;
 }
 
-async function verifyRepoIsPrivate() {
+let isPublicRepo = false;
+let sessionLoadedFromGitHub = false;
+
+async function inspectRepoSecurity() {
   const res = await fetch(`https://api.github.com/repos/${REPO}`, { headers: ghHeaders() });
   if (!res.ok) {
     throw new Error(`Tidak bisa membaca metadata repo (HTTP ${res.status}).`);
   }
   const repo = await res.json();
-  if (!repo || repo.private !== true) {
-    throw new Error('DITOLAK: Repo wajib bersifat PRIVATE demi keamanan cookie/data.');
+  isPublicRepo = !repo || repo.private !== true;
+  if (isPublicRepo && (!ENV_RELAY_URL || !RELAY_SECRET)) {
+    throw new Error('DITOLAK: Repo PUBLIC wajib mengaktifkan Real-Time Relay (RELAY_URL & RELAY_SECRET di GitHub Actions) agar cookie/data tidak pernah tertulis di GitHub.');
   }
+  return { isPrivate: !isPublicRepo, isPublic: isPublicRepo };
 }
 
 async function getJsonFile(filePath, etag = '') {
@@ -165,6 +170,12 @@ let sessionWiped = false;
 async function wipeSessionFile() {
   if (sessionWiped) return;
   sessionWiped = true;
+  if (activeRelayUrl && RELAY_SECRET) {
+    await deleteRelaySessionData(activeRelayUrl).catch(() => {});
+  }
+  if (isPublicRepo || !sessionLoadedFromGitHub) {
+    return;
+  }
   try {
     await putJsonFile(
       SESSION_PATH,
@@ -178,6 +189,7 @@ async function wipeSessionFile() {
 }
 
 async function writeStatus(state, extra = {}) {
+  if (isPublicRepo) return;
   try {
     await putJsonFile(
       STATUS_PATH,
@@ -1402,6 +1414,45 @@ async function postRelayJson(baseUrl, pathName, payload) {
   return res.ok;
 }
 
+async function deleteRelaySessionData(baseUrl) {
+  const origin = normalizeRelayOrigin(baseUrl);
+  if (!origin || !RELAY_SECRET) return false;
+  const url = `${origin}/session/data?sessionId=${encodeURIComponent(SESSION_ID)}`;
+  const res = await fetch(url, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${RELAY_SECRET}` }
+  });
+  return res.ok;
+}
+
+async function fetchRelaySession(baseUrl) {
+  const origin = normalizeRelayOrigin(baseUrl);
+  if (!origin || !RELAY_SECRET) return { found: false, data: null };
+  const url = `${origin}/session?sessionId=${encodeURIComponent(SESSION_ID)}`;
+  for (let i = 1; i <= 8; i++) {
+    try {
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${RELAY_SECRET}` }
+      });
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json && json.found && json.data && json.data.sessionId === SESSION_ID && !json.data.cleared) {
+          await deleteRelaySessionData(origin).catch(() => {});
+          return { found: true, data: json.data };
+        }
+      } else if (res.status === 404 && i >= 3) {
+        return { found: false, data: null, status: 404 };
+      } else if (res.status === 401) {
+        throw new Error('RELAY_SECRET di GitHub Actions tidak cocok dengan Cloudflare Worker (HTTP 401).');
+      }
+    } catch (err) {
+      if (String(err?.message || '').includes('HTTP 401')) throw err;
+    }
+    await sleep(500);
+  }
+  return { found: false, data: null };
+}
+
 async function runWithRelay({ relayUrl, assignments, settings, prewarmPromise }) {
   return new Promise((resolve) => {
     const deadline = Date.now() + MAX_MINUTES * 60 * 1000;
@@ -1601,22 +1652,53 @@ async function main() {
     process.exit(1);
   }
 
-  await verifyRepoIsPrivate();
-  safeLog('OK', `Repo terverifikasi PRIVATE. Session ID siap (batas ${MAX_MINUTES} menit).`);
+  const repoSec = await inspectRepoSecurity();
+  safeLog(
+    'OK',
+    repoSec.isPublic
+      ? `Repo PUBLIC terverifikasi aman (mode RELAY-ONLY tanpa file sensitif di GitHub). Batas ${MAX_MINUTES} menit.`
+      : `Repo terverifikasi PRIVATE. Session ID siap (batas ${MAX_MINUTES} menit).`
+  );
 
-  // Read session.json (retry briefly for GitHub API propagation)
+  // 1. Prefer ephemeral session from Cloudflare Relay (zero cookies/CSV committed to GitHub!)
   let session = null;
-  for (let i = 1; i <= 10; i++) {
-    const res = await getJsonFile(SESSION_PATH);
-    if (!res.notFound && res.data && res.data.sessionId === SESSION_ID && !res.data.cleared) {
-      session = res.data;
-      break;
+  if (ENV_RELAY_URL && RELAY_SECRET) {
+    safeLog('INFO', 'Mengambil data sesi langsung dari Real-Time Relay...');
+    const relaySess = await fetchRelaySession(ENV_RELAY_URL);
+    if (relaySess.found && relaySess.data) {
+      session = relaySess.data;
+      safeLog('OK', 'Data sesi diterima dari Relay (langsung dihapus dari storage Relay & disimpan di RAM).');
     }
-    await sleep(1000);
+  }
+
+  // 2. Fallback to legacy runner/session.json ONLY for Private repos (never for Public!)
+  if (!session && !isPublicRepo) {
+    for (let i = 1; i <= 10; i++) {
+      const res = await getJsonFile(SESSION_PATH);
+      if (!res.notFound && res.data && res.data.sessionId === SESSION_ID && !res.data.cleared) {
+        session = res.data;
+        sessionLoadedFromGitHub = true;
+        break;
+      }
+      await sleep(1000);
+    }
   }
 
   if (!session || !Array.isArray(session.assignments) || session.assignments.length === 0) {
-    safeLog('ERR', 'Data sesi aktif tidak ditemukan atau sudah dibersihkan.');
+    const errMsg = isPublicRepo
+      ? 'Data sesi tidak ditemukan di Real-Time Relay (pastikan Worker Cloudflare sudah diperbarui & aplikasi terbaru).'
+      : 'Data sesi aktif tidak ditemukan atau sudah dibersihkan.';
+    safeLog('ERR', errMsg);
+    if (ENV_RELAY_URL && RELAY_SECRET) {
+      await postRelayJson(ENV_RELAY_URL, '/status', {
+        type: 'STATUS',
+        sessionId: SESSION_ID,
+        state: 'ERROR',
+        runId: RUN_ID,
+        detail: errMsg.slice(0, 120),
+        updatedAt: Date.now()
+      }).catch(() => {});
+    }
     await writeStatus('ERROR', { detail: 'Session tidak valid atau kosong' });
     await wipeSessionFile();
     process.exit(1);
@@ -1757,29 +1839,35 @@ async function main() {
 
   let deliveredViaRelay = false;
   if (useRelay) {
-    try {
-      deliveredViaRelay = await postRelayJson(relayUrl, '/result', resultPayload);
-    } catch {
-      deliveredViaRelay = false;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        deliveredViaRelay = await postRelayJson(relayUrl, '/result', resultPayload);
+        if (deliveredViaRelay) break;
+      } catch {
+        deliveredViaRelay = false;
+      }
+      if (attempt < 3) await sleep(400 * attempt);
     }
     if (!deliveredViaRelay && sendWsJsonFn) {
       deliveredViaRelay = sendWsJsonFn(resultPayload);
     }
   }
 
-  if (!deliveredViaRelay) {
+  if (!deliveredViaRelay && !isPublicRepo) {
     await putJsonFile(RESULT_PATH, resultPayload, `chore: runner result ${okCount}/${results.length}`);
     await writeStatus('DONE', { okCount, totalCount: results.length, durationMs: totalDurationMs });
-  } else {
+  } else if (deliveredViaRelay) {
     const doneMsg = { type: 'STATUS', sessionId: SESSION_ID, state: 'DONE', runId: RUN_ID, okCount, totalCount: results.length, durationMs: totalDurationMs, updatedAt: Date.now() };
     if (!sendWsJsonFn || !sendWsJsonFn(doneMsg)) {
       await postRelayJson(relayUrl, '/status', doneMsg).catch(() => {});
     }
+  } else {
+    safeLog('ERR', 'Gagal mengirim hasil ke Real-Time Relay pada repo PUBLIC (hasil sengaja tidak ditulis ke GitHub demi privasi).');
   }
 
   try { relayWs?.close(1000, 'done'); } catch { /* ignore */ }
   await wipeSessionFile();
-  safeLog('OK', `Selesai (${okCount}/${results.length} sukses, ${totalDurationMs}ms, via=${deliveredViaRelay ? 'RELAY' : 'GITHUB'}). Runner keluar untuk hemat kuota.`);
+  safeLog('OK', `Selesai (${okCount}/${results.length} sukses, ${totalDurationMs}ms, via=${deliveredViaRelay ? 'RELAY' : (isPublicRepo ? 'RELAY_FAILED' : 'GITHUB')}). Runner keluar untuk hemat kuota.`);
 }
 
 main()

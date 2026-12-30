@@ -420,7 +420,7 @@ class AutomationCoordinator {
           }
         }
 
-        if (!statusData && (!cfg.hasRelay || tick % 3 === 0)) {
+        if (!statusData && !cfg.hasRelay) {
           const res = await this.githubClient.pollStatus(settings, this.githubStatusEtag);
           if (!res.notModified && res.data && res.data.sessionId === sessionId) {
             this.githubStatusEtag = res.etag || this.githubStatusEtag;
@@ -883,35 +883,13 @@ class AutomationCoordinator {
             throw new Error(`Runner GitHub berhenti: ${failDetail}`);
           }
 
-          if (pollTick % 2 === 0 || !relaySt) {
-            try {
-              const fallbackPoll = await this.githubClient.pollResult(settings, sessionId, etag);
-              if (fallbackPoll.etag) etag = fallbackPoll.etag;
-              if (fallbackPoll.ready && fallbackPoll.data) {
-                cloudResult = fallbackPoll.data;
-                break;
-              }
-            } catch {
-              // ignore transient fallback error
-            }
-          }
-
           if (runId) {
             const runInfo = await this.githubClient.getRunStatus(settings, runId);
             if (runInfo && runInfo.status === 'completed') {
-              const finalRelay = await this.githubClient.waitRelayResult(settings, sessionId, 0);
+              const finalRelay = await this.githubClient.waitRelayResult(settings, sessionId, 1500);
               if (finalRelay.ready && finalRelay.data) {
                 cloudResult = finalRelay.data;
                 break;
-              }
-              try {
-                const finalPoll = await this.githubClient.pollResult(settings, sessionId, '');
-                if (finalPoll.ready && finalPoll.data) {
-                  cloudResult = finalPoll.data;
-                  break;
-                }
-              } catch {
-                // ignore
               }
               const reason = runInfo.conclusion || 'completed';
               throw new Error(`GitHub Actions selesai lebih awal (${reason}) tanpa hasil. Cek log Actions di GitHub (Run ID: ${runId}).`);
