@@ -166,6 +166,7 @@ class AutomationCoordinator(
     private val stoppedByUser = AtomicBoolean(false)
     private val armTriggerLock = Any()
     private val recentLinkTimestamps = ConcurrentHashMap<String, Long>()
+    private val waWebKeepAlive = WaWebKeepAlive(context)
     private var activeBurstJob: Job? = null
     private var logSequence = 0L
 
@@ -183,12 +184,25 @@ class AutomationCoordinator(
     fun resetArmedOnColdStart() {
         isWatcherArmedFast = false
         stoppedByUser.set(false)
+        releaseWaWebKeepAlive(silent = true)
         _isBurstRunning.value = false
         _botMoodState.value = BotMoodState.IDLE
         _lastMissionSummary.value = ""
         scope.launch(Dispatchers.IO) {
             settingsStore.setWatcherArmed(false)
             settingsStore.clearLastHrefMatched()
+        }
+    }
+
+    private fun acquireWaWebKeepAlive() {
+        if (waWebKeepAlive.acquire()) {
+            appendLog("INFO", "WakeLock + WifiLock aktif untuk menjaga WA Web saat layar mati.")
+        }
+    }
+
+    private fun releaseWaWebKeepAlive(silent: Boolean = false) {
+        if (waWebKeepAlive.release() && !silent) {
+            appendLog("INFO", "WakeLock + WifiLock dilepas otomatis (hemat baterai).")
         }
     }
 
@@ -387,6 +401,12 @@ class AutomationCoordinator(
             _lastMissionSummary.value = ""
             settingsStore.setWatcherArmed(true)
 
+            if (settings.usesWaWebSource) {
+                acquireWaWebKeepAlive()
+            } else {
+                releaseWaWebKeepAlive(silent = true)
+            }
+
             val notifReady = _isWaListenerConnected.value || PermissionHelper.isNotificationListenerEnabled(context)
             val screenReady = _isWaAccessibilityConnected.value || PermissionHelper.isAccessibilityServiceEnabled(context)
             val webReady = _isWaWebConnected.value
@@ -447,6 +467,7 @@ class AutomationCoordinator(
     fun stopWatcher() {
         stoppedByUser.set(true)
         isWatcherArmedFast = false
+        releaseWaWebKeepAlive()
         activeBurstJob?.cancel()
         activeBurstJob = null
         _isBurstRunning.value = false
@@ -568,6 +589,7 @@ class AutomationCoordinator(
             githubSessionId = ""
             githubRunId = ""
             isWatcherArmedFast = false
+            releaseWaWebKeepAlive()
             withContext(NonCancellable) { settingsStore.setWatcherArmed(false) }
             _botMoodState.value = BotMoodState.SAD
             _lastMissionSummary.value = "BETA GitHub gagal • ${msg.take(38)}"
@@ -854,6 +876,7 @@ class AutomationCoordinator(
                 appendLog("ERR", "😢 Error eksekusi misi: ${t.message ?: t.javaClass.simpleName}")
             } finally {
                 isWatcherArmedFast = false
+                releaseWaWebKeepAlive()
                 _isBurstRunning.value = false
                 activeBurstJob = null
                 runCatching {
